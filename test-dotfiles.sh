@@ -1069,6 +1069,41 @@ elif [ -f "$HOME/daily-maintenance-lib.sh" ]; then
     echo -e "${YELLOW}  ↷ launch-probe tests skipped: no timeout/gtimeout on this machine${NC}"
 fi
 
+# The orphan scan asks whether a program PATH exists. A job whose path is
+# fine and whose EVERY RUN fails is invisible to it — ai.openclaw.gateway
+# named /opt/homebrew/bin/node (present) and exited 1 with MODULE_NOT_FOUND
+# 288 times, appending a stack trace until its error log reached 1.5 GB,
+# unnoticed for three months on the machine a full disk had already taken
+# down once. Two detectors, opposite blind spots.
+#
+# The cases are the real shapes measured on this machine before the two
+# offenders were retired: 288/exit 1 and 300/exit 78:EX_CONFIG against
+# one-off failures at 1 and 2 runs.
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$HOME/daily-maintenance-lib.sh"
+    _mkprint() { printf '\tstate = spawn scheduled\n\truns = %s\n\tlast exit code = %s\n' "$1" "$2"; }
+    run_test "launchd loop: a job failing every run is a loop" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 288 1)\")\" = 'loop 288 1' ]"
+    # launchctl labels the code — 78:EX_CONFIG. A first version read the
+    # whole string as non-numeric and called synergy3's 300-run loop
+    # healthy, which is the exact case this check exists for.
+    run_test "launchd loop: a LABELLED exit code still counts" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 300 78:EX_CONFIG)\")\" = 'loop 300 78' ]"
+    # (neverexited) means STILL RUNNING. A first pass flagged any
+    # non-zero-looking value and reported eight healthy agents.
+    # HIGH run count on purpose. With runs=1 this passes even without the
+    # numeric guard, because the threshold alone rejects it — the test would
+    # then be green for the wrong reason, which a break test exposed:
+    # deleting the guard changed nothing.
+    run_test "launchd loop: a long-running job is not a loop" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 300 '(neverexited)')\")\" = ok ]"
+    run_test "launchd loop: a one-off failure is not a loop" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 1 1)\")\" = ok ]"
+    run_test "launchd loop: success at any run count is ok" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 300 0)\")\" = ok ]"
+fi
+
 # Two causes wear one symptom in the launchd scan, and they need OPPOSITE
 # remedies: a versioned Homebrew path that moved on upgrade is a working
 # service with a stale path, while an uninstalled app leaves an agent that

@@ -933,23 +933,32 @@ if [ -x /usr/libexec/PlistBuddy ]; then
     #
     # Reports the LOG SIZE too, because that is the damage: the loop itself
     # costs a respawn, the log costs the disk.
-    for plist in "$HOME/Library/LaunchAgents"/*.plist; do
-        [ -f "$plist" ] || continue
-        label=$(basename "$plist" .plist)
-        verdict=$(dm_launchd_loop_check "$label") || continue
-        case "$verdict" in
-            loop\ *)
-                # shellcheck disable=SC2086  # splitting "loop <runs> <exit>" is the point
-                set -- $verdict
-                echo "  ⚠️  $label — FAILS EVERY RUN (${3}), $2 attempts"
-                for logkey in StandardErrorPath StandardOutPath; do
-                    logpath=$(/usr/libexec/PlistBuddy -c "Print :$logkey" "$plist" 2>/dev/null)
-                    [ -n "$logpath" ] && [ -f "$logpath" ] || continue
-                    logmb=$(( $(stat -f %z "$logpath" 2>/dev/null || echo 0) / 1048576 ))
-                    [ "$logmb" -ge 50 ] && echo "      → $logpath is ${logmb} MB"
-                done
-                loop_count=$((loop_count + 1)) ;;
-        esac
+    # Scoped to $LAUNCHD_SCAN_DIRS, exactly like the orphan scan above. It used
+    # to hardcode $HOME/Library/LaunchAgents, which let this half of the section
+    # read the LIVE machine while the suite pointed the other half at a fixture.
+    # That is invisible on a CI runner (no LaunchAgents at all) and shows up only
+    # on a real machine the day some app starts failing — here, a Setapp updater
+    # installed 2026-11-25 turned the "a clean directory reports none" case red.
+    for scan_dir in $LAUNCHD_SCAN_DIRS; do
+        [ -d "$scan_dir" ] || continue
+        for plist in "$scan_dir"/*.plist; do
+            [ -f "$plist" ] || continue
+            label=$(basename "$plist" .plist)
+            verdict=$(dm_launchd_loop_check "$label") || continue
+            case "$verdict" in
+                loop\ *)
+                    # shellcheck disable=SC2086  # splitting "loop <runs> <exit>" is the point
+                    set -- $verdict
+                    echo "  ⚠️  $label — FAILS EVERY RUN (${3}), $2 attempts"
+                    for logkey in StandardErrorPath StandardOutPath; do
+                        logpath=$(/usr/libexec/PlistBuddy -c "Print :$logkey" "$plist" 2>/dev/null)
+                        [ -n "$logpath" ] && [ -f "$logpath" ] || continue
+                        logmb=$(( $(stat -f %z "$logpath" 2>/dev/null || echo 0) / 1048576 ))
+                        [ "$logmb" -ge 50 ] && echo "      → $logpath is ${logmb} MB"
+                    done
+                    loop_count=$((loop_count + 1)) ;;
+            esac
+        done
     done
     if [ "$loop_count" -gt 0 ]; then
         echo ""

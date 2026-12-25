@@ -736,6 +736,58 @@ if command -v tmux >/dev/null 2>&1; then
     fi
 fi
 
+# Ghostty updates itself (Sparkle, outside brew), and 1.4 renamed config keys
+# (#132). +validate-config parses the real config and exits 1 on an unknown
+# key. The CLI lives inside the app bundle; launchd's PATH may not have it.
+GHOSTTY_CLI=$(command -v ghostty 2>/dev/null || true)
+[ -n "$GHOSTTY_CLI" ] || GHOSTTY_CLI=/Applications/Ghostty.app/Contents/MacOS/ghostty
+if [ -x "$GHOSTTY_CLI" ]; then
+    echo -n "Status: ghostty (+validate-config) "
+    if ghostty_out=$("$GHOSTTY_CLI" +validate-config 2>&1); then
+        echo "✓ SUCCESS"
+    else
+        echo "✗ FAILED"
+        printf '%s\n' "$ghostty_out" | head -5 | sed 's/^/    /'
+        FAILED_COMMANDS+=("schema check: ghostty")
+    fi
+fi
+
+# A bat upgrade invalidates the custom-theme cache (dm_bat_cache_state has
+# the history). Rebuilding is the whole fix and is idempotent, so repair it
+# here instead of only reporting; fail only if the rebuild does not take.
+if command -v bat >/dev/null 2>&1; then
+    bat_state=$(dm_bat_cache_state)
+    case "$bat_state" in
+        ok)       echo "Status: bat theme cache ✓ matches bat" ;;
+        nocustom) ;;
+        stale*)
+            read -r _ bat_from bat_to <<<"$bat_state"
+            echo -n "Status: bat theme cache built by $bat_from, bat is $bat_to — rebuilding "
+            if bat cache --build >/dev/null 2>&1 && [ "$(dm_bat_cache_state)" = ok ]; then
+                echo "✓ rebuilt"
+            else
+                echo "✗ FAILED"
+                FAILED_COMMANDS+=("bat cache --build")
+            fi ;;
+    esac
+fi
+
+# Runs AFTER the upgrades above on purpose: brew upgrades shellcheck too, and
+# a new rule (0.12.0's SC2337) can fail an unchanged script. Reported here,
+# it lands the day of the upgrade, not inside an unrelated commit.
+if command -v shellcheck >/dev/null 2>&1 && command -v yadm >/dev/null 2>&1; then
+    echo -n "Status: shellcheck on tracked scripts "
+    sc_bad=$(cd "$HOME" && yadm ls-files 2>/dev/null | dm_shellcheck_tracked)
+    if [ -z "$sc_bad" ]; then
+        echo "✓ SUCCESS ($(shellcheck --version | awk '/^version:/{print $2}'))"
+    else
+        echo "✗ FAILED — a shellcheck upgrade may have added a rule:"
+        printf '%s\n' "$sc_bad" | sed 's/^/    /'
+        echo "    Reproduce: shellcheck -S warning <file>"
+        FAILED_COMMANDS+=("shellcheck: tracked scripts")
+    fi
+fi
+
 # --- Time Machine backup age ------------------------------------------------
 # AutoBackup was turned off 2026-08-16 so local snapshots would stop consuming
 # the internal disk while the T7 is unplugged. That trade puts backups back on

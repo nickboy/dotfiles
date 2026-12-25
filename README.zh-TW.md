@@ -1135,9 +1135,9 @@ brew upgrade --cask --greedy-latest --yes
 # Zinit 更新（在 zsh 中）
 zinit update --all
 
-# Bob 自我更新：從 dev 分支取得尚未發佈的上游修正
+# Bob 自我更新：從 git master 分支（上游已刪除舊的 dev 分支）
 cargo install --git https://github.com/MordechaiHadad/bob \
-    --branch dev --locked --force
+    --branch master --locked --force
 
 # Bob nightly 更新（install 具冪等性；use 會重寫 proxy）
 bob install nightly && bob use nightly

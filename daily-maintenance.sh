@@ -3,6 +3,20 @@
 # Daily Maintenance Script
 # This script runs various update and backup commands
 
+# Prefer Homebrew's bash, keep macOS's as the floor. launchd runs this via
+# the shebang (/bin/bash 3.2, from 2007) while `mr` ran it under Homebrew
+# bash 5.x, so the scheduled run and the manual one were not the same
+# program. Re-exec once so both use 5.x — but ONLY if that bash actually
+# starts: this script is what repairs Homebrew, so a missing or broken brew
+# bash must fall through to /bin/bash rather than stop the run that would
+# report it. Keep the code 3.2-compatible for that fallback; the suite runs
+# the helpers under both. BASH_VERSINFO >= 5 on the second pass ends it.
+DM_MODERN_BASH="${DM_MODERN_BASH:-/opt/homebrew/bin/bash}"
+if [ "${BASH_VERSINFO[0]}" -lt 5 ] && [ -x "$DM_MODERN_BASH" ] \
+    && "$DM_MODERN_BASH" -c '[ "${BASH_VERSINFO[0]}" -ge 5 ]' 2>/dev/null; then
+    exec "$DM_MODERN_BASH" "$0" "$@"
+fi
+
 # Track last run time
 LAST_RUN_FILE="$HOME/.daily-maintenance-last-run"
 CURRENT_DATE=$(date +%Y-%m-%d)
@@ -79,6 +93,9 @@ rotate_log "$HOME/Library/Logs/daily-maintenance-error.log"
 
 echo "========================================="
 echo "Starting daily maintenance: $(date)"
+# Which bash actually ran: the re-exec guard at the top decides it, and
+# a silent fallback to /bin/bash should be visible in the log.
+echo "Shell: $BASH $BASH_VERSION"
 echo "========================================="
 
 # Set up PATH to include homebrew
@@ -124,39 +141,49 @@ run_with_timeout() {
 }
 
 BOB_REPO="https://github.com/MordechaiHadad/bob"
-BOB_BRANCH="dev"
+BOB_BRANCH="master"
 BOB_BIN="$HOME/.cargo/bin/bob"
-BOB_SHA_CACHE="$HOME/.cache/dotfiles/bob-dev-sha"
+BOB_SHA_CACHE="$HOME/.cache/dotfiles/bob-$BOB_BRANCH-sha"
 
-# Function to self-update Bob from its git dev branch.
+# Function to self-update Bob from its git branch.
 #
-# Why dev and not master/crates.io: upstream has shipped the proxy
+# Why git master and not crates.io: this tracked `dev` while the proxy
 # permission fix (commit c18ba0a, "Changed: permissions to be write for
-# nvim proxy") on the dev branch, but not yet on master, crates.io, or
-# any tagged release. Homebrew lags the same way. We pin to dev until
-# the next release cuts.
+# nvim proxy") existed only there, "until the next release cuts". v4.3.0
+# shipped it (2026-10-30) and upstream then DELETED dev, which this
+# script logged as "could not reach" for weeks — see dm_git_branch_state.
+# master carries the fix and is where development continues.
 #
 # SHA caching: `cargo install --git --force` rebuilds every run (~1min),
-# so we short-circuit when the remote dev HEAD matches the cached SHA.
-# The cache lives at ~/.cache/dotfiles/bob-dev-sha and is seeded on the
-# first successful build. If the cache is missing we still run cargo,
-# which is the correct no-op for a fresh machine.
+# so we short-circuit when the remote branch HEAD matches the cached SHA.
+# The cache file is named per branch, so changing BOB_BRANCH rebuilds
+# once instead of trusting another branch's SHA. If the cache is missing
+# we still run cargo, which is the correct no-op for a fresh machine.
 update_bob_self() {
     echo ""
     echo "----------------------------------------"
-    echo "Task: Bob self-update (cargo git dev)"
+    echo "Task: Bob self-update (cargo git $BOB_BRANCH)"
 
     if ! command -v cargo >/dev/null 2>&1; then
         echo "Status: ⚠ SKIPPED (cargo not installed)"
         return 0
     fi
 
-    local remote_sha
-    remote_sha=$(run_with_timeout 15 git ls-remote "$BOB_REPO.git" "refs/heads/$BOB_BRANCH" 2>/dev/null | awk '{print $1}')
-    if [ -z "$remote_sha" ]; then
-        echo "Status: ⚠ SKIPPED (could not reach $BOB_REPO)"
-        return 0
-    fi
+    local remote_sha branch_state
+    branch_state=$(dm_git_branch_state "$BOB_REPO.git" "$BOB_BRANCH")
+    case "$branch_state" in
+        ok\ *) remote_sha=${branch_state#ok } ;;
+        missing)
+            # Reachable, but the branch is gone: a config problem that
+            # will never fix itself, so it must not read as a skip.
+            echo "Status: ✗ FAILED (branch '$BOB_BRANCH' no longer exists on $BOB_REPO)"
+            echo "    Pick a live branch: git ls-remote --heads $BOB_REPO.git"
+            FAILED_COMMANDS+=("bob self-update: branch '$BOB_BRANCH' gone")
+            return 1 ;;
+        *)
+            echo "Status: ⚠ SKIPPED (could not reach $BOB_REPO)"
+            return 0 ;;
+    esac
 
     # Read the cached SHA, but only trust it if it's a well-formed
     # 40-char hex string. An empty or corrupt cache file (e.g. from a
@@ -236,10 +263,29 @@ update_bob_nightly() {
         chmod u+w "$nvim_proxy" 2>/dev/null || true
     fi
 
+    # Clear rollback dirs that lost their binary BEFORE installing: bob
+    # fails on them outright, and the GC below only runs after a SUCCESS,
+    # so this is the only place that can unwedge it (dm_bob_incomplete_
+    # rollbacks has the 24-day history). The prefix guard is the same
+    # belt-and-braces as the GC's.
+    local broken
+    while IFS= read -r broken; do
+        [ -n "$broken" ] || continue
+        case "$broken" in "$bob_dir"/nightly-*) ;; *) continue ;; esac
+        echo "Command: rm -rf ${broken##*/} (incomplete rollback dir, no bin/nvim)"
+        echo -n "Status: "
+        if rm -rf "$broken"; then echo "✓ removed"; else echo "✗ FAILED"; fi
+    done <<<"$(dm_bob_incomplete_rollbacks "$bob_dir")"
+
     echo "Command: bob install nightly"
     echo -n "Status: "
-    if ! "$bob_bin" install nightly >/dev/null 2>&1; then
+    local bob_out
+    if ! bob_out=$("$bob_bin" install nightly 2>&1); then
+        # Say WHY. A bare "✗ FAILED" here repeated for 24 days while the
+        # one line that named the cause was thrown away.
         echo "✗ FAILED"
+        printf '%s\n' "$bob_out" | sed -E $'s/\x1b\\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' \
+            | tail -3 | sed 's/^/    /'
         FAILED_COMMANDS+=("bob install nightly")
         return 1
     fi
@@ -345,12 +391,51 @@ run_command() {
 # Keep track of failures
 FAILED_COMMANDS=()
 
+# brew's stderr is copied here (dm_tee_stderr) so a failure can NAME the
+# packages it failed on; it still reaches the error log as before.
+BREW_ERR="$HOME/.cache/dotfiles/brew-stderr.log"
+mkdir -p "$(dirname "$BREW_ERR")"
+BREW_RETRY=()
+
+# After a failed brew step: say which packages failed and why. Download
+# failures (the network — 251 curl resets in a fortnight of travel, none
+# of them Homebrew's fault) are queued for ONE delayed retry instead of
+# failing the run outright; anything else fails as before. Dec 24 is the
+# case: 10 packages upgraded, wechat's CDN reset the connection, and the
+# log said only "✗ FAILED (exit code: 1)" — twice, once per step.
+# Returns 0 when every failure was a download (so the retry decides).
+note_brew_failure() {   # $1 = label, $2 = exit code
+    local label="$1" rc="$2" name kind other=()
+    if [ "$rc" -eq 124 ]; then
+        FAILED_COMMANDS+=("$label (timed out)")
+        return 1
+    fi
+    local parsed
+    parsed=$(dm_brew_failures "$BREW_ERR")
+    if [ -z "$parsed" ]; then
+        FAILED_COMMANDS+=("$label")
+        return 1
+    fi
+    while read -r name kind; do
+        echo "    $name: $([ "$kind" = download ] && echo "download failed (network)" || echo "failed — see the error log")"
+        if [ "$kind" = download ]; then
+            case " ${BREW_RETRY[*]} " in *" $name "*) ;; *) BREW_RETRY+=("$name") ;; esac
+        else
+            other+=("$name")
+        fi
+    done <<<"$parsed"
+    if [ "${#other[@]}" -gt 0 ]; then
+        FAILED_COMMANDS+=("$label: ${other[*]}")
+        return 1
+    fi
+    return 0
+}
+
 # Run your daily maintenance commands
 # 900s timeout: a stalled network otherwise hangs the whole run (the other
 # network steps are already wrapped; brew was the only unguarded one)
-if ! run_command "Homebrew formula upgrade" run_with_timeout 900 brew upgrade --yes; then
-    FAILED_COMMANDS+=("brew upgrade")
-fi
+run_command "Homebrew formula upgrade" dm_tee_stderr "$BREW_ERR" run_with_timeout 900 brew upgrade --yes \
+    || note_brew_failure "brew upgrade" $? || true
 
 # Is the RUNNING herdr server older than the binary on disk? Ask herdr,
 # which reports it as `server_binary_stale`, rather than inferring it from
@@ -400,14 +485,35 @@ fi
 # (VS Code) are NOT touched at this level -- that needs --greedy or
 # --greedy-auto-updates, which must never be added here (a self-updated
 # app can drift past the cask checksum; test-dotfiles.sh asserts this).
-if ! run_command "Homebrew cask upgrade (greedy-latest)" run_with_timeout 900 brew upgrade --cask --greedy-latest --yes; then
-    FAILED_COMMANDS+=("brew upgrade --cask --greedy-latest")
-    # Most common cause of a cask failure: its app in /Applications is owned by
-    # root (usually from a past "sudo brew"), so Homebrew needs sudo to replace
-    # it. Surface the one-line fix instead of a cryptic "already an App" error.
-    echo "Hint: a failed cask is often a root-owned /Applications app."
-    echo "      Check: ls -ld \"/Applications/<App>.app\""
-    echo "      Fix:   sudo chown -R \"$(whoami):staff\" \"/Applications/<App>.app\"  (never run 'sudo brew')"
+if ! run_command "Homebrew cask upgrade (greedy-latest)" dm_tee_stderr "$BREW_ERR" run_with_timeout 900 brew upgrade --cask --greedy-latest --yes; then
+    if ! note_brew_failure "brew upgrade --cask --greedy-latest" $?; then
+        # Most common cause of a NON-download cask failure: its app in
+        # /Applications is owned by root (usually from a past "sudo brew"),
+        # so Homebrew needs sudo to replace it. Surface the one-line fix
+        # instead of a cryptic "already an App" error. Not shown for network
+        # failures, where it was pure misdirection.
+        echo "Hint: a failed cask is often a root-owned /Applications app."
+        echo "      Check: ls -ld \"/Applications/<App>.app\""
+        echo "      Fix:   sudo chown -R \"$(whoami):staff\" \"/Applications/<App>.app\"  (never run 'sudo brew')"
+    fi
+fi
+
+# One delayed retry for packages that failed to DOWNLOAD, limited to those
+# still outdated (the cask step above often already retried a cask the
+# formula step lost). A flaky hotel network usually recovers within a
+# minute; a second failure is reported by name, still as the network.
+if [ "${#BREW_RETRY[@]}" -gt 0 ]; then
+    still_outdated=()
+    outdated_now=" $(brew outdated --greedy-latest --quiet 2>/dev/null | tr '\n' ' ') "
+    for pkg in "${BREW_RETRY[@]}"; do
+        case "$outdated_now" in *" $pkg "*) still_outdated+=("$pkg") ;; esac
+    done
+    if [ "${#still_outdated[@]}" -gt 0 ]; then
+        sleep "${DM_BREW_RETRY_DELAY:-60}"
+        if ! run_command "Retry failed downloads: ${still_outdated[*]}" dm_tee_stderr "$BREW_ERR" run_with_timeout 900 brew upgrade --yes "${still_outdated[@]}"; then
+            FAILED_COMMANDS+=("brew download (network, retried once): ${still_outdated[*]}")
+        fi
+    fi
 fi
 
 # Clean broken completion symlinks before zinit update

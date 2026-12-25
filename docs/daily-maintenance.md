@@ -6,13 +6,19 @@ Automates daily system maintenance tasks including:
 
 - Homebrew formula updates (`brew upgrade`)
 - Homebrew cask updates (`brew upgrade --cask --greedy-latest --yes`):
-  non-interactive, and also covers version-less casks
+  non-interactive, and also covers version-less casks. A failed step
+  names each package and why; download failures (the network) get one
+  retry after a minute, limited to packages still outdated
+- Runs under Homebrew bash 5 when it starts, else macOS `/bin/bash` 3.2,
+  so the 9 AM run and `mr` are the same program
 - Zinit plugin updates (`zinit update --all --quiet`)
 - Oh-My-Zsh updates
-- Bob self-update from git dev branch (SHA-cached cargo rebuild, only
-  recompiles when upstream advances)
+- Bob self-update from git master (SHA-cached cargo rebuild, only
+  recompiles when upstream advances; a deleted branch fails loudly
+  instead of reading as "could not reach")
 - Bob (Neovim version manager) nightly update with legacy-dir cleanup
-  (`bob install nightly` + `bob use nightly`)
+  (`bob install nightly` + `bob use nightly`); rollback dirs that lost
+  their binary are removed first, since bob fails on them outright
 - LazyVim plugin updates (`nvim --headless '+Lazy! sync' +qa`)
 - Treesitter parser updates (`nvim --headless '+TSUpdate' +qa`)
 - Homebrew cleanup (`brew cleanup --prune=all`) - removes old versions and

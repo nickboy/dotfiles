@@ -355,3 +355,68 @@ dm_shellcheck_tracked() {
         shellcheck -S warning "$f" >/dev/null 2>&1 || echo "$f"
     done
 }
+
+# Does <branch> exist on <repo>? Prints one of:
+#   ok <sha> | missing | unreachable
+#
+# One `ls-remote --heads` answers both questions, and they need different
+# reactions. The old check asked only for the branch, so "branch deleted"
+# came back empty exactly like "no network" and was logged as "could not
+# reach" — bob's `dev` branch was deleted upstream and the self-update
+# skipped quietly for weeks under that message. Bounded like
+# dm_launch_probe when a timeout command exists.
+dm_git_branch_state() {   # $1 = repo URL or path, $2 = branch
+    local tmo out sha
+    tmo="${TIMEOUT_CMD:-}"
+    [ -n "$tmo" ] || tmo=$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null)
+    if [ -n "$tmo" ] && command -v "$tmo" >/dev/null 2>&1; then
+        out=$("$tmo" 15 git ls-remote --heads "$1" 2>/dev/null) || { echo unreachable; return 0; }
+    else
+        out=$(git ls-remote --heads "$1" 2>/dev/null) || { echo unreachable; return 0; }
+    fi
+    sha=$(awk -v ref="refs/heads/$2" '$2 == ref { print $1; exit }' <<<"$out")
+    if [ -n "$sha" ]; then echo "ok $sha"; else echo missing; fi
+}
+
+# bob rollback dirs (`nightly-<hash>`) that lost their binary. Prints one
+# path per line.
+#
+# Maintenance deletes rollback dirs with `rm -rf`, which removes bin/,
+# bob.json and lib/ before share/. A run killed mid-delete (2026-12-01)
+# left a nightly-<hash> holding only share/, and bob then failed every
+# command on it — `bob ls` included — with "No such file or directory".
+# The delete only ran AFTER a successful install, so the wedge could never
+# clear itself: 24 days of "bob install nightly failed". A dir with no
+# bin/nvim can never be rolled back to, so it is safe to remove BEFORE the
+# install as well.
+dm_bob_incomplete_rollbacks() {   # $1 = bob data dir
+    local d
+    for d in "$1"/nightly-*; do
+        [ -d "$d" ] || continue
+        [ -x "$d/bin/nvim" ] || echo "$d"
+    done
+}
+
+# Run a command with its stderr ALSO copied to a file; return the
+# command's own status. The pipe is a pipeline member, so it has finished
+# writing before this returns — no race with the caller reading the file.
+dm_tee_stderr() {   # $1 = file, rest = command
+    local f="$1"
+    shift
+    { "$@" 2>&1 1>&3 3>&- | tee "$f" >&2; return "${PIPESTATUS[0]}"; } 3>&1
+}
+
+# Packages a brew run failed on, from its stderr. Prints "<name> <kind>"
+# per package, once each; kind is `download` (the network: curl resets,
+# timeouts) or `other` (anything Homebrew itself refused).
+#
+# Why: the main log only ever said "✗ FAILED (exit code: 1)". The reason
+# went to the separate error log, so a run that upgraded 10 packages and
+# lost ONE download read the same as a broken Homebrew. The detail line
+# "Error: Download failed on Cask 'x' with message: …" is skipped (the
+# name test rejects it); its summary "Error: x: Download failed for x."
+# carries the same fact once.
+dm_brew_failures() {   # $1 = captured brew stderr
+    sed -nE 's/^Error: ([[:alnum:]@._+-]+): (.*)$/\1 \2/p' "$1" 2>/dev/null \
+        | awk '!seen[$1]++ { print $1, ($2 == "Download" && $3 == "failed") ? "download" : "other" }'
+}

@@ -15,7 +15,7 @@ maintenance.
 | `~/.config/zellij/*` | Zellij | (5) | `zellij setup --check` |
 | `lazygit config.yml` | lazygit | (6) | none needed |
 | `~/.local/bin/env` (uv artifact) | uv | (7) | suite `env` check |
-| bob data dir (PATH + maintenance) | bob (git dev) | (8) | suite nvim boot |
+| bob data dir (PATH + maintenance) | bob (git master) | (8) | suite nvim boot |
 | `~/.claude/projects/*.jsonl` | Claude Code | (9) | suite fixture test |
 | claude-code cask BINARY | Homebrew cask | (10) | maintenance launch probe |
 | `~/.local/bin/orca-await` | Orca CLI | (11) | suite flag canary |
@@ -183,6 +183,16 @@ maintenance.
    advancing — until neo-tree called an API the frozen nvim lacked.
    PATH and the maintenance proxy-chmod now target the new dir (old
    kept as fallback). The suite's headless nvim boot is the canary.
+   **It wedged again, 2026-12-01 → 12-25**, the same shape by another
+   route: a run killed mid `rm -rf` left a rollback `nightly-<hash>`
+   holding only `share/`, and bob failed every command on it, `bob ls`
+   included. The cleanup only ran after a SUCCESSFUL install, so it could
+   never clear itself; maintenance now removes rollback dirs without
+   `bin/nvim` BEFORE installing, and logs bob's own error line. In the
+   same window upstream deleted `dev` (v4.3.0 shipped the proxy fix), so
+   the self-update read "could not reach" while GitHub answered fine:
+   bootstrap, maintenance and both READMEs now track `master`, and a
+   missing branch fails loudly.
 9. **Claude Code transcripts** — `claude-copy-last` (alias `ccl`,
    tmux `prefix+O`) reads the session transcript JSONL under
    `~/.claude/projects/<slug>/`, filtering on `.type == "assistant"`

@@ -1178,6 +1178,80 @@ UC_EOF
     rm -rf "$UC_TMP"
 fi
 
+# Run-failure fixes (2026-12-25): every maintenance run had failed for
+# weeks on causes the log never named. Each helper runs under BOTH bashes
+# the script meets — /bin/bash 3.2 via the launchd shebang, Homebrew bash
+# via `mr` (the control script calls `bash` from PATH).
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    RF_TMP=$(mktemp -d)
+    RF_LIB="unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1;"
+    # Real lines from the Dec 24 and Dec 4 error logs.
+    cat > "$RF_TMP/brew.err" <<'RF_EOF'
+==> Fetching downloads for: wechat
+Error: Download failed on Cask 'wechat' with message: Download failed: https://dldir1.qq.com/x.dmg
+curl: (56) Recv failure: Connection reset by peer
+Error: wechat: Download failed for wechat.
+Error: wechat: Download failed for wechat.
+Error: foo-app: It seems there is already an App at '/Applications/Foo.app'.
+Error: An exception occurred within a child process:
+RF_EOF
+    mkdir -p "$RF_TMP/bob/nightly/bin" "$RF_TMP/bob/nightly-aaa1111/share/nvim" \
+             "$RF_TMP/bob/nightly-bbb2222/bin"
+    touch "$RF_TMP/bob/nightly-bbb2222/bin/nvim" "$RF_TMP/bob/nightly/bin/nvim"
+    chmod +x "$RF_TMP/bob/nightly-bbb2222/bin/nvim" "$RF_TMP/bob/nightly/bin/nvim"
+    # The subshell MUST drop git's repo variables first. This suite runs
+    # inside yadm's pre-commit hook, where git exports GIT_DIR (the yadm
+    # repo) and GIT_INDEX_FILE, and `git init <dir>` re-initialises
+    # $GIT_DIR instead of <dir>: the first version of this fixture flipped
+    # the yadm repo's core.bare to true (2026-12-25; the commit after it
+    # then failed as "bare", which is all that saved HEAD). Reproduced
+    # line by line on a decoy repo before this fix was trusted.
+    (
+        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+              GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
+        git init -q --bare "$RF_TMP/repo.git"
+        git -C "$RF_TMP" -c init.defaultBranch=master init -q work
+        git -C "$RF_TMP/work" -c user.name=t -c user.email=t@t -c commit.gpgsign=false \
+            commit -q --allow-empty -m x
+        git -C "$RF_TMP/work" push -q "$RF_TMP/repo.git" HEAD:refs/heads/master
+    ) >/dev/null 2>&1
+    for RF_BASH in /bin/bash /opt/homebrew/bin/bash; do
+        [ -x "$RF_BASH" ] || continue
+        RF_V=$("$RF_BASH" -c 'echo ${BASH_VERSINFO[0]}')
+        run_test "brew failures [bash $RF_V]: one line per package, download vs other" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_brew_failures '$RF_TMP/brew.err'\" | tr '\n' ';')\" = 'wechat download;foo-app other;' ]"
+        run_test "bob rollbacks [bash $RF_V]: flags only the dir without bin/nvim" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_bob_incomplete_rollbacks '$RF_TMP/bob'\")\" = '$RF_TMP/bob/nightly-aaa1111' ]"
+        run_test "git branch [bash $RF_V]: a live branch is ok with its sha" \
+            "$RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/repo.git' master\" | grep -qE '^ok [0-9a-f]{40}\$'"
+        run_test "git branch [bash $RF_V]: a deleted branch is missing, not unreachable" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/repo.git' dev\")\" = missing ]"
+        run_test "git branch [bash $RF_V]: no repo is unreachable" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/nope.git' master\")\" = unreachable ]"
+        run_test "tee stderr [bash $RF_V]: keeps the exit code, copies only stderr" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_tee_stderr '$RF_TMP/t.err' bash -c 'echo OUT; echo ERR >&2; exit 3' 2>/dev/null; echo rc=\\\$?\")\" = \"\$(printf 'OUT\nrc=3')\" ] && [ \"\$(cat '$RF_TMP/t.err')\" = ERR ]"
+    done
+    # The bash re-exec guard, lifted from the script itself so the test
+    # follows the code: modern bash when it starts, /bin/bash when not.
+    if [ -x /opt/homebrew/bin/bash ]; then
+        { echo '#!/bin/bash'; sed -n '/^DM_MODERN_BASH=/,/^fi$/p' "$HOME/daily-maintenance.sh"
+          echo 'echo "${BASH_VERSINFO[0]} $*"'; } > "$RF_TMP/guard.sh"
+        printf '#!/bin/sh\nexit 1\n' > "$RF_TMP/brokenbash"
+        chmod +x "$RF_TMP/guard.sh" "$RF_TMP/brokenbash"
+        run_test "bash guard: the launchd shebang path re-execs into bash 5, args kept" \
+            "[ \"\$('$RF_TMP/guard.sh' --auto)\" = '5 --auto' ]"
+        run_test "bash guard: a missing brew bash falls back to /bin/bash" \
+            "[ \"\$(DM_MODERN_BASH=/nonexistent '$RF_TMP/guard.sh' --auto)\" = '3 --auto' ]"
+        run_test "bash guard: a brew bash that will not start falls back too" \
+            "[ \"\$(DM_MODERN_BASH='$RF_TMP/brokenbash' '$RF_TMP/guard.sh' --auto)\" = '3 --auto' ]"
+    fi
+    run_test "Maintenance tracks a live bob branch, never the deleted dev" \
+        "grep -q '^BOB_BRANCH=\"master\"' '$HOME/daily-maintenance.sh'"
+    run_test "Maintenance captures brew stderr on both upgrade steps" \
+        "[ \"\$(grep -cE 'run_command .*dm_tee_stderr .*brew upgrade' '$HOME/daily-maintenance.sh')\" -ge 3 ]"
+    rm -rf "$RF_TMP"
+fi
+
 # Two causes wear one symptom in the launchd scan, and they need OPPOSITE
 # remedies: a versioned Homebrew path that moved on upgrade is a working
 # service with a stale path, while an uninstalled app leaves an agent that

@@ -260,17 +260,18 @@ brew "zoxide"
 brew "atuin"
 # GitHub command-line tool
 brew "gh"
-# Neovim version manager (bob) is installed from git dev branch via cargo
-# in the yadm bootstrap script. Homebrew's bob lags upstream and lacks the
-# nvim proxy permission fix for nightly upgrades. See daily-maintenance.sh.
+# Neovim version manager (bob) is installed from git master via cargo in
+# the yadm bootstrap script, so the data dir and proxy fixes track upstream
+# rather than Homebrew's lag. See BOB_BRANCH in daily-maintenance.sh.
 # Password manager that keeps all passwords secure behind one password
 cask "1password"
 # Command-line interface for 1Password
 cask "1password-cli"
 # Stand alone ad blocker
 cask "adguard"
-# Chromium based browser
-cask "arc"
+# Arc was dropped 2026-12-25: Homebrew disabled the cask (discontinued
+# upstream), so `brew bundle` would fail on a fresh machine. Its successor
+# Dia has no cask (it self-updates) — install it from the vendor's site.
 # Display management tool
 cask "betterdisplay"
 cask "font-hack-nerd-font"

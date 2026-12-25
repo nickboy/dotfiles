@@ -1191,9 +1191,9 @@ brew upgrade --cask --greedy-latest --yes
 # Zinit updates (in zsh)
 zinit update --all
 
-# Bob self-update from dev branch (picks up upstream fixes before release)
+# Bob self-update from git master (upstream deleted its old dev branch)
 cargo install --git https://github.com/MordechaiHadad/bob \
-    --branch dev --locked --force
+    --branch master --locked --force
 
 # Bob nightly update (install is idempotent; use rewrites the proxy)
 bob install nightly && bob use nightly

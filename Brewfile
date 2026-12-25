@@ -269,8 +269,9 @@ cask "1password"
 cask "1password-cli"
 # Stand alone ad blocker
 cask "adguard"
-# Chromium based browser
-cask "arc"
+# Arc was dropped 2026-12-25: Homebrew disabled the cask (discontinued
+# upstream), so `brew bundle` would fail on a fresh machine. Its successor
+# Dia has no cask (it self-updates) — install it from the vendor's site.
 # Display management tool
 cask "betterdisplay"
 cask "font-hack-nerd-font"

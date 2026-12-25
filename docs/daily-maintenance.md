@@ -9,6 +9,8 @@ Automates daily system maintenance tasks including:
   non-interactive, and also covers version-less casks. A failed step
   names each package and why; download failures (the network) get one
   retry after a minute, limited to packages still outdated
+- Runs under Homebrew bash 5 when it starts, else macOS `/bin/bash` 3.2,
+  so the 9 AM run and `mr` are the same program
 - Zinit plugin updates (`zinit update --all --quiet`)
 - Oh-My-Zsh updates
 - Bob self-update from git master (SHA-cached cargo rebuild, only

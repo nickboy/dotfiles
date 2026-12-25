@@ -1231,6 +1231,20 @@ RF_EOF
         run_test "tee stderr [bash $RF_V]: keeps the exit code, copies only stderr" \
             "[ \"\$($RF_BASH -c \"$RF_LIB dm_tee_stderr '$RF_TMP/t.err' bash -c 'echo OUT; echo ERR >&2; exit 3' 2>/dev/null; echo rc=\\\$?\")\" = \"\$(printf 'OUT\nrc=3')\" ] && [ \"\$(cat '$RF_TMP/t.err')\" = ERR ]"
     done
+    # The bash re-exec guard, lifted from the script itself so the test
+    # follows the code: modern bash when it starts, /bin/bash when not.
+    if [ -x /opt/homebrew/bin/bash ]; then
+        { echo '#!/bin/bash'; sed -n '/^DM_MODERN_BASH=/,/^fi$/p' "$HOME/daily-maintenance.sh"
+          echo 'echo "${BASH_VERSINFO[0]} $*"'; } > "$RF_TMP/guard.sh"
+        printf '#!/bin/sh\nexit 1\n' > "$RF_TMP/brokenbash"
+        chmod +x "$RF_TMP/guard.sh" "$RF_TMP/brokenbash"
+        run_test "bash guard: the launchd shebang path re-execs into bash 5, args kept" \
+            "[ \"\$('$RF_TMP/guard.sh' --auto)\" = '5 --auto' ]"
+        run_test "bash guard: a missing brew bash falls back to /bin/bash" \
+            "[ \"\$(DM_MODERN_BASH=/nonexistent '$RF_TMP/guard.sh' --auto)\" = '3 --auto' ]"
+        run_test "bash guard: a brew bash that will not start falls back too" \
+            "[ \"\$(DM_MODERN_BASH='$RF_TMP/brokenbash' '$RF_TMP/guard.sh' --auto)\" = '3 --auto' ]"
+    fi
     run_test "Maintenance tracks a live bob branch, never the deleted dev" \
         "grep -q '^BOB_BRANCH=\"master\"' '$HOME/daily-maintenance.sh'"
     run_test "Maintenance captures brew stderr on both upgrade steps" \

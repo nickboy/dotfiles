@@ -3,6 +3,20 @@
 # Daily Maintenance Script
 # This script runs various update and backup commands
 
+# Prefer Homebrew's bash, keep macOS's as the floor. launchd runs this via
+# the shebang (/bin/bash 3.2, from 2007) while `mr` ran it under Homebrew
+# bash 5.x, so the scheduled run and the manual one were not the same
+# program. Re-exec once so both use 5.x — but ONLY if that bash actually
+# starts: this script is what repairs Homebrew, so a missing or broken brew
+# bash must fall through to /bin/bash rather than stop the run that would
+# report it. Keep the code 3.2-compatible for that fallback; the suite runs
+# the helpers under both. BASH_VERSINFO >= 5 on the second pass ends it.
+DM_MODERN_BASH="${DM_MODERN_BASH:-/opt/homebrew/bin/bash}"
+if [ "${BASH_VERSINFO[0]}" -lt 5 ] && [ -x "$DM_MODERN_BASH" ] \
+    && "$DM_MODERN_BASH" -c '[ "${BASH_VERSINFO[0]}" -ge 5 ]' 2>/dev/null; then
+    exec "$DM_MODERN_BASH" "$0" "$@"
+fi
+
 # Track last run time
 LAST_RUN_FILE="$HOME/.daily-maintenance-last-run"
 CURRENT_DATE=$(date +%Y-%m-%d)
@@ -79,6 +93,9 @@ rotate_log "$HOME/Library/Logs/daily-maintenance-error.log"
 
 echo "========================================="
 echo "Starting daily maintenance: $(date)"
+# Which bash actually ran: the re-exec guard at the top decides it, and
+# a silent fallback to /bin/bash should be visible in the log.
+echo "Shell: $BASH $BASH_VERSION"
 echo "========================================="
 
 # Set up PATH to include homebrew

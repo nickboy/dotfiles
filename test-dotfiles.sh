@@ -1185,6 +1185,16 @@ fi
 if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
     RF_TMP=$(mktemp -d)
     RF_LIB="unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1;"
+    # Real lines from the Dec 24 and Dec 4 error logs.
+    cat > "$RF_TMP/brew.err" <<'RF_EOF'
+==> Fetching downloads for: wechat
+Error: Download failed on Cask 'wechat' with message: Download failed: https://dldir1.qq.com/x.dmg
+curl: (56) Recv failure: Connection reset by peer
+Error: wechat: Download failed for wechat.
+Error: wechat: Download failed for wechat.
+Error: foo-app: It seems there is already an App at '/Applications/Foo.app'.
+Error: An exception occurred within a child process:
+RF_EOF
     mkdir -p "$RF_TMP/bob/nightly/bin" "$RF_TMP/bob/nightly-aaa1111/share/nvim" \
              "$RF_TMP/bob/nightly-bbb2222/bin"
     touch "$RF_TMP/bob/nightly-bbb2222/bin/nvim" "$RF_TMP/bob/nightly/bin/nvim"
@@ -1208,6 +1218,8 @@ if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
     for RF_BASH in /bin/bash /opt/homebrew/bin/bash; do
         [ -x "$RF_BASH" ] || continue
         RF_V=$("$RF_BASH" -c 'echo ${BASH_VERSINFO[0]}')
+        run_test "brew failures [bash $RF_V]: one line per package, download vs other" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_brew_failures '$RF_TMP/brew.err'\" | tr '\n' ';')\" = 'wechat download;foo-app other;' ]"
         run_test "bob rollbacks [bash $RF_V]: flags only the dir without bin/nvim" \
             "[ \"\$($RF_BASH -c \"$RF_LIB dm_bob_incomplete_rollbacks '$RF_TMP/bob'\")\" = '$RF_TMP/bob/nightly-aaa1111' ]"
         run_test "git branch [bash $RF_V]: a live branch is ok with its sha" \
@@ -1216,9 +1228,13 @@ if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
             "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/repo.git' dev\")\" = missing ]"
         run_test "git branch [bash $RF_V]: no repo is unreachable" \
             "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/nope.git' master\")\" = unreachable ]"
+        run_test "tee stderr [bash $RF_V]: keeps the exit code, copies only stderr" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_tee_stderr '$RF_TMP/t.err' bash -c 'echo OUT; echo ERR >&2; exit 3' 2>/dev/null; echo rc=\\\$?\")\" = \"\$(printf 'OUT\nrc=3')\" ] && [ \"\$(cat '$RF_TMP/t.err')\" = ERR ]"
     done
     run_test "Maintenance tracks a live bob branch, never the deleted dev" \
         "grep -q '^BOB_BRANCH=\"master\"' '$HOME/daily-maintenance.sh'"
+    run_test "Maintenance captures brew stderr on both upgrade steps" \
+        "[ \"\$(grep -cE 'run_command .*dm_tee_stderr .*brew upgrade' '$HOME/daily-maintenance.sh')\" -ge 3 ]"
     rm -rf "$RF_TMP"
 fi
 

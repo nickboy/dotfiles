@@ -396,3 +396,27 @@ dm_bob_incomplete_rollbacks() {   # $1 = bob data dir
         [ -x "$d/bin/nvim" ] || echo "$d"
     done
 }
+
+# Run a command with its stderr ALSO copied to a file; return the
+# command's own status. The pipe is a pipeline member, so it has finished
+# writing before this returns — no race with the caller reading the file.
+dm_tee_stderr() {   # $1 = file, rest = command
+    local f="$1"
+    shift
+    { "$@" 2>&1 1>&3 3>&- | tee "$f" >&2; return "${PIPESTATUS[0]}"; } 3>&1
+}
+
+# Packages a brew run failed on, from its stderr. Prints "<name> <kind>"
+# per package, once each; kind is `download` (the network: curl resets,
+# timeouts) or `other` (anything Homebrew itself refused).
+#
+# Why: the main log only ever said "✗ FAILED (exit code: 1)". The reason
+# went to the separate error log, so a run that upgraded 10 packages and
+# lost ONE download read the same as a broken Homebrew. The detail line
+# "Error: Download failed on Cask 'x' with message: …" is skipped (the
+# name test rejects it); its summary "Error: x: Download failed for x."
+# carries the same fact once.
+dm_brew_failures() {   # $1 = captured brew stderr
+    sed -nE 's/^Error: ([[:alnum:]@._+-]+): (.*)$/\1 \2/p' "$1" 2>/dev/null \
+        | awk '!seen[$1]++ { print $1, ($2 == "Download" && $3 == "failed") ? "download" : "other" }'
+}

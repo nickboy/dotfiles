@@ -6,7 +6,9 @@ Automates daily system maintenance tasks including:
 
 - Homebrew formula updates (`brew upgrade`)
 - Homebrew cask updates (`brew upgrade --cask --greedy-latest --yes`):
-  non-interactive, and also covers version-less casks
+  non-interactive, and also covers version-less casks. A failed step
+  names each package and why; download failures (the network) get one
+  retry after a minute, limited to packages still outdated
 - Zinit plugin updates (`zinit update --all --quiet`)
 - Oh-My-Zsh updates
 - Bob self-update from git master (SHA-cached cargo rebuild, only

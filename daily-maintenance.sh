@@ -374,12 +374,51 @@ run_command() {
 # Keep track of failures
 FAILED_COMMANDS=()
 
+# brew's stderr is copied here (dm_tee_stderr) so a failure can NAME the
+# packages it failed on; it still reaches the error log as before.
+BREW_ERR="$HOME/.cache/dotfiles/brew-stderr.log"
+mkdir -p "$(dirname "$BREW_ERR")"
+BREW_RETRY=()
+
+# After a failed brew step: say which packages failed and why. Download
+# failures (the network — 251 curl resets in a fortnight of travel, none
+# of them Homebrew's fault) are queued for ONE delayed retry instead of
+# failing the run outright; anything else fails as before. Dec 24 is the
+# case: 10 packages upgraded, wechat's CDN reset the connection, and the
+# log said only "✗ FAILED (exit code: 1)" — twice, once per step.
+# Returns 0 when every failure was a download (so the retry decides).
+note_brew_failure() {   # $1 = label, $2 = exit code
+    local label="$1" rc="$2" name kind other=()
+    if [ "$rc" -eq 124 ]; then
+        FAILED_COMMANDS+=("$label (timed out)")
+        return 1
+    fi
+    local parsed
+    parsed=$(dm_brew_failures "$BREW_ERR")
+    if [ -z "$parsed" ]; then
+        FAILED_COMMANDS+=("$label")
+        return 1
+    fi
+    while read -r name kind; do
+        echo "    $name: $([ "$kind" = download ] && echo "download failed (network)" || echo "failed — see the error log")"
+        if [ "$kind" = download ]; then
+            case " ${BREW_RETRY[*]} " in *" $name "*) ;; *) BREW_RETRY+=("$name") ;; esac
+        else
+            other+=("$name")
+        fi
+    done <<<"$parsed"
+    if [ "${#other[@]}" -gt 0 ]; then
+        FAILED_COMMANDS+=("$label: ${other[*]}")
+        return 1
+    fi
+    return 0
+}
+
 # Run your daily maintenance commands
 # 900s timeout: a stalled network otherwise hangs the whole run (the other
 # network steps are already wrapped; brew was the only unguarded one)
-if ! run_command "Homebrew formula upgrade" run_with_timeout 900 brew upgrade --yes; then
-    FAILED_COMMANDS+=("brew upgrade")
-fi
+run_command "Homebrew formula upgrade" dm_tee_stderr "$BREW_ERR" run_with_timeout 900 brew upgrade --yes \
+    || note_brew_failure "brew upgrade" $? || true
 
 # Is the RUNNING herdr server older than the binary on disk? Ask herdr,
 # which reports it as `server_binary_stale`, rather than inferring it from
@@ -429,14 +468,35 @@ fi
 # (VS Code) are NOT touched at this level -- that needs --greedy or
 # --greedy-auto-updates, which must never be added here (a self-updated
 # app can drift past the cask checksum; test-dotfiles.sh asserts this).
-if ! run_command "Homebrew cask upgrade (greedy-latest)" run_with_timeout 900 brew upgrade --cask --greedy-latest --yes; then
-    FAILED_COMMANDS+=("brew upgrade --cask --greedy-latest")
-    # Most common cause of a cask failure: its app in /Applications is owned by
-    # root (usually from a past "sudo brew"), so Homebrew needs sudo to replace
-    # it. Surface the one-line fix instead of a cryptic "already an App" error.
-    echo "Hint: a failed cask is often a root-owned /Applications app."
-    echo "      Check: ls -ld \"/Applications/<App>.app\""
-    echo "      Fix:   sudo chown -R \"$(whoami):staff\" \"/Applications/<App>.app\"  (never run 'sudo brew')"
+if ! run_command "Homebrew cask upgrade (greedy-latest)" dm_tee_stderr "$BREW_ERR" run_with_timeout 900 brew upgrade --cask --greedy-latest --yes; then
+    if ! note_brew_failure "brew upgrade --cask --greedy-latest" $?; then
+        # Most common cause of a NON-download cask failure: its app in
+        # /Applications is owned by root (usually from a past "sudo brew"),
+        # so Homebrew needs sudo to replace it. Surface the one-line fix
+        # instead of a cryptic "already an App" error. Not shown for network
+        # failures, where it was pure misdirection.
+        echo "Hint: a failed cask is often a root-owned /Applications app."
+        echo "      Check: ls -ld \"/Applications/<App>.app\""
+        echo "      Fix:   sudo chown -R \"$(whoami):staff\" \"/Applications/<App>.app\"  (never run 'sudo brew')"
+    fi
+fi
+
+# One delayed retry for packages that failed to DOWNLOAD, limited to those
+# still outdated (the cask step above often already retried a cask the
+# formula step lost). A flaky hotel network usually recovers within a
+# minute; a second failure is reported by name, still as the network.
+if [ "${#BREW_RETRY[@]}" -gt 0 ]; then
+    still_outdated=()
+    outdated_now=" $(brew outdated --greedy-latest --quiet 2>/dev/null | tr '\n' ' ') "
+    for pkg in "${BREW_RETRY[@]}"; do
+        case "$outdated_now" in *" $pkg "*) still_outdated+=("$pkg") ;; esac
+    done
+    if [ "${#still_outdated[@]}" -gt 0 ]; then
+        sleep "${DM_BREW_RETRY_DELAY:-60}"
+        if ! run_command "Retry failed downloads: ${still_outdated[*]}" dm_tee_stderr "$BREW_ERR" run_with_timeout 900 brew upgrade --yes "${still_outdated[@]}"; then
+            FAILED_COMMANDS+=("brew download (network, retried once): ${still_outdated[*]}")
+        fi
+    fi
 fi
 
 # Clean broken completion symlinks before zinit update

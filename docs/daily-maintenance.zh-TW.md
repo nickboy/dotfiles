@@ -6,7 +6,8 @@
 
 - Homebrew formula 更新（`brew upgrade`）
 - Homebrew cask 更新 — `brew upgrade --cask --greedy-latest --yes`:
-  非互動式,並涵蓋無版本號的 cask
+  非互動式,並涵蓋無版本號的 cask。失敗時會列出每個套件和原因；
+  下載失敗（網路問題）會在一分鐘後重試一次，只重試仍待更新的套件
 - Zinit 外掛更新（`zinit update --all --quiet`）
 - Oh-My-Zsh 更新
 - Bob 自我更新：從 git master 分支重建（SHA 快取，僅在上游推進時才重新

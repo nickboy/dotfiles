@@ -1136,6 +1136,48 @@ elif [ -f "$HOME/daily-maintenance-lib.sh" ]; then
     echo -e "${YELLOW}  ↷ launch-probe tests skipped: no timeout/gtimeout on this machine${NC}"
 fi
 
+# Upgrade canaries added after a bat and a shellcheck upgrade both broke
+# things that only the pre-commit hook noticed (2026-12-25). A FAKE bat
+# drives dm_bat_cache_state through every verdict, including the one that
+# bit while writing it: themes/ holds a theme but syntaxes/ is EMPTY.
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    UC_TMP=$(mktemp -d)
+    mkdir -p "$UC_TMP/cfg/themes" "$UC_TMP/cfg/syntaxes" "$UC_TMP/cache"
+    cat > "$UC_TMP/bat" <<'UC_EOF'
+#!/usr/bin/env bash
+case "$1" in
+    --config-dir) echo "$UC_CFG" ;;
+    --cache-dir)  echo "$UC_CACHE" ;;
+    --version)    echo "bat 0.27.0 (fake)" ;;
+esac
+UC_EOF
+    chmod +x "$UC_TMP/bat"
+    UC_RUN="source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1; BAT_CMD='$UC_TMP/bat' UC_CFG='$UC_TMP/cfg' UC_CACHE='$UC_TMP/cache' dm_bat_cache_state"
+    run_test "bat cache: nothing custom needs no cache" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = nocustom ]"
+    touch "$UC_TMP/cfg/themes/Catppuccin Mocha.tmTheme"
+    run_test "bat cache: a theme with an EMPTY syntaxes/ still counts" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = 'stale none 0.27.0' ]"
+    printf 'bat_version: 0.26.1\n' > "$UC_TMP/cache/metadata.yaml"
+    run_test "bat cache: built by an older bat is stale, both versions named" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = 'stale 0.26.1 0.27.0' ]"
+    printf 'bat_version: 0.27.0\n' > "$UC_TMP/cache/metadata.yaml"
+    run_test "bat cache: built by this bat is ok" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = ok ]"
+    if command -v shellcheck >/dev/null 2>&1; then
+        mkdir -p "$UC_TMP/sc"
+        printf '#!/usr/bin/env bash\nset -o pipefail\nx=$(date)\nprintf "%%s" "$x" | grep -q 20 && echo y\n' > "$UC_TMP/sc/racy.sh"
+        printf '#!/usr/bin/env bash\necho ok\n' > "$UC_TMP/sc/clean.sh"
+        printf '#!/bin/zsh\nprint $undefined[1]\n' > "$UC_TMP/sc/z.zsh"
+        printf 'not a script $x\n' > "$UC_TMP/sc/notes.txt"
+        run_test "tracked shellcheck: flags exactly the failing bash script" \
+            "[ \"\$(cd '$UC_TMP/sc' && printf '%s\n' racy.sh clean.sh z.zsh notes.txt missing.sh | bash -c \"source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1; dm_shellcheck_tracked\")\" = racy.sh ]"
+    fi
+    run_test "Maintenance runs the ghostty, bat-cache and shellcheck canaries" \
+        "grep -q '+validate-config' '$HOME/daily-maintenance.sh' && grep -q 'dm_bat_cache_state' '$HOME/daily-maintenance.sh' && grep -q 'dm_shellcheck_tracked' '$HOME/daily-maintenance.sh'"
+    rm -rf "$UC_TMP"
+fi
+
 # Two causes wear one symptom in the launchd scan, and they need OPPOSITE
 # remedies: a versioned Homebrew path that moved on upgrade is a working
 # service with a stale path, while an uninstalled app leaves an agent that

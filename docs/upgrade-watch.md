@@ -19,6 +19,9 @@ maintenance.
 | `~/.claude/projects/*.jsonl` | Claude Code | (9) | suite fixture test |
 | claude-code cask BINARY | Homebrew cask | (10) | maintenance launch probe |
 | `~/.local/bin/orca-await` | Orca CLI | (11) | suite flag canary |
+| `~/.config/ghostty/config` | Ghostty | (12) | `+validate-config` |
+| bat custom-theme cache | bat | (13) | maintenance check + rebuild |
+| tracked shell scripts | shellcheck | (14) | maintenance shellcheck pass |
 
 ## Notes
 
@@ -284,3 +287,26 @@ maintenance.
     contract against a fake CLI. If Orca adds a real external-coordinator
     wake, retire the script rather than patch it — the skill
     `~/.claude/skills/orca-await/SKILL.md` says when it applies.
+
+12. **Ghostty** — updates itself through Sparkle, outside brew, and 1.4
+    renamed config keys (#132). Daily maintenance runs
+    `ghostty +validate-config` (exit 1 on an unknown key) through the CLI
+    inside the app bundle, since launchd's PATH may not include it.
+
+13. **bat** — custom themes (Catppuccin Mocha) are read only from a binary
+    cache, and a cache built by another bat version is rejected, not
+    migrated: `cat` (aliased to bat) prints `[bat error] … not compatible`
+    and the theme falls back. Found after 0.26.1 → 0.27.0, by the
+    pre-commit suite, not by maintenance. Maintenance now compares
+    `metadata.yaml`'s `bat_version` with `bat --version` and runs
+    `bat cache --build` itself when they differ — the rebuild is the whole
+    fix. Checking for custom files uses `find`, because `ls themes/*
+    syntaxes/*` exits 1 when `syntaxes/` is empty and read as "nothing
+    custom" on the machine this was written for.
+
+14. **shellcheck** — upgrades add rules, so an unchanged script can go red:
+    0.12.0's SC2337 (`printf | grep -q` under `pipefail`) failed
+    `herdr-sync` and surfaced only inside an unrelated commit. Maintenance
+    now runs the suite's tracked-script pass (same shebang rule, same
+    `-S warning`) after the upgrades, so a new rule is reported the day it
+    lands.

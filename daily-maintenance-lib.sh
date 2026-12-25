@@ -304,3 +304,54 @@ dm_launch_probe() {   # $1 = seconds, rest = command and args
         *)   echo "fail $rc" ;;
     esac
 }
+
+# bat theme/syntax cache vs the installed bat. Prints one of:
+#   nocustom | ok | stale <cache-version> <bat-version>
+#
+# bat only reads custom themes (Catppuccin Mocha) from a binary cache, and a
+# cache built by another bat version is REJECTED, not migrated: every `cat`
+# (aliased to bat) then prints "[bat error] … not compatible with this
+# version" and the theme silently falls back. Found 2026-12-25 after brew
+# moved bat 0.26.1 -> 0.27.0; only the pre-commit suite noticed, weeks of
+# upgrades later. Nothing custom means no cache to keep, so nothing to do.
+# BAT_CMD is overridable so the suite can drive it with a fake bat.
+dm_bat_cache_state() {
+    local bat="${BAT_CMD:-bat}" cfg cache want have
+    cfg=$("$bat" --config-dir 2>/dev/null) || { echo nocustom; return 0; }
+    # find, not `ls themes/* syntaxes/*`: one EMPTY folder makes ls exit 1
+    # even when the other holds a theme — which read as "nothing custom" on
+    # the very machine this check was written for (empty syntaxes/).
+    if [ -z "$(find "$cfg/themes" "$cfg/syntaxes" -type f -print -quit 2>/dev/null)" ]; then
+        echo nocustom; return 0
+    fi
+    cache=$("$bat" --cache-dir 2>/dev/null)
+    want=$("$bat" --version 2>/dev/null | awk '{print $2; exit}')
+    have=$(awk '/^bat_version:/{print $2; exit}' "$cache/metadata.yaml" 2>/dev/null)
+    if [ -n "$want" ] && [ "$have" = "$want" ]; then
+        echo ok
+    else
+        echo "stale ${have:-none} ${want:-unknown}"
+    fi
+}
+
+# Shellcheck every shell script named on stdin (one path per line, relative
+# to the current directory — feed it `yadm ls-files` from $HOME). Prints the
+# paths that fail, nothing when all pass. Same shebang rule and severity as
+# the suite's tracked-script pass, so maintenance and the pre-commit hook
+# agree on what "clean" means.
+#
+# Why daily: brew upgrades shellcheck itself. 0.12.0 added SC2337 and
+# herdr-sync went red with no change to the script — surfacing only at the
+# next commit, inside an unrelated change. Run after the upgrades, this
+# reports a new linter rule the day it lands.
+dm_shellcheck_tracked() {
+    local f
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        # Here-string, not `head | grep -q`: callers may run under pipefail,
+        # where that pipe can report a false failure (SC2337).
+        grep -qE '^#!/(usr/(local/)?)?bin/(env +)?(bash|sh)\b' \
+            <<<"$(head -1 "$f" 2>/dev/null)" || continue
+        shellcheck -S warning "$f" >/dev/null 2>&1 || echo "$f"
+    done
+}

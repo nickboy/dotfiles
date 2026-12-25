@@ -186,6 +186,9 @@ automatically based on context:
 - **macos-triage** — Diagnose a Mac that is slow, hot, or was
   force-restarted; post-mortem and steady-state playbooks, plus the
   alias/`log`-builtin traps that make queries lie
+- **orca-await** — Coordinate Orca workers from a herdr/Ghostty
+  session: start `orca-await <run_id>` in the background after
+  `worker-start`, because Orca's wake only reaches its own panes
 
 ---
 

@@ -91,7 +91,7 @@ print(sum(1 for x in a if x.get("agent_status") in ("working","blocked")))' 2>/d
 
     now=$(ssh "$TARGET" 'PATH=$HOME/.local/bin:$PATH herdr status server' 2>/dev/null || true)
     ver=$(printf '%s\n' "$now" | awk '/^ *version:/{print $2; exit}')
-    if printf '%s\n' "$now" | grep -qE '^[[:space:]]*status:[[:space:]]*running'; then
+    if grep -qE '^[[:space:]]*status:[[:space:]]*running' <<<"$now"; then
         say "$green" "remote server restarted, now serving ${ver:-unknown}"
         exit 0
     fi
@@ -178,7 +178,7 @@ for side in local remote; do
     fi
     # No server running is the clean case: the next start picks up the new
     # binary by itself, so there is nothing to report.
-    printf '%s\n' "$st" | grep -qE '^[[:space:]]*server_binary_stale:[[:space:]]*yes' || continue
+    grep -qE '^[[:space:]]*server_binary_stale:[[:space:]]*yes' <<<"$st" || continue
     running=$(printf '%s\n' "$st" | awk '/^ *version:/{print $2; exit}')
     say "$cyan" "$side server is still serving $running"
 done

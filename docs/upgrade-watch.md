@@ -18,6 +18,7 @@ maintenance.
 | bob data dir (PATH + maintenance) | bob (git dev) | (8) | suite nvim boot |
 | `~/.claude/projects/*.jsonl` | Claude Code | (9) | suite fixture test |
 | claude-code cask BINARY | Homebrew cask | (10) | maintenance launch probe |
+| `~/.local/bin/orca-await` | Orca CLI | (11) | suite flag canary |
 
 ## Notes
 
@@ -272,9 +273,14 @@ maintenance.
     and not evidence of where it stopped, and `timeout 25 command claude`
     never runs anything because `command` is a shell builtin.
 
-   It also reads `herdr pane get <id>` →
-   `.result.pane.agent_session.value` to select the transcript
-   belonging to the pane you pressed in. Renaming that field only
-   degrades to the old newest-file guess, which is wrong whenever two
-   agents share a directory — silently pasting the other pane's
-   reply. The suite asserts session-id selection beats mtime.
+11. **Orca CLI** — `orca-await` lets a Claude Code session in herdr
+    coordinate Orca workers, because Orca's wake only reaches its own
+    panes. It is built on three behaviours measured on Orca 1.4.322:
+    `orchestration check --peek --wait` works outside Orca, a CONSUMING
+    `check` is refused there with `stable_pane_required`, and
+    `run-show --id` reports `run_not_found` for an unknown run (which
+    `check` itself silently accepts). The suite asserts the flags still
+    exist where Orca is installed; the fixture tests pin the waiter's own
+    contract against a fake CLI. If Orca adds a real external-coordinator
+    wake, retire the script rather than patch it — the skill
+    `~/.claude/skills/orca-await/SKILL.md` says when it applies.

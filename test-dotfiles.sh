@@ -1655,6 +1655,64 @@ CS_STUB
     rm -rf "$CS_TMP" /tmp/claude-statusline-name-utcs /tmp/claude-statusline-tabcheck-utcs /tmp/claude-tabname-w1-t9
 fi
 
+# orca-await: fixture tests against a FAKE orca CLI, so they run on CI with
+# no Orca installed. Each scenario gets its own fixture dir and state dir.
+# The waiter's contract: report NEW mail once, never re-report it, fail fast
+# on an unknown run / missing CLI / real refusal, retry only transient errors.
+if [ -x "$HOME/.local/bin/orca-await" ] && command -v python3 >/dev/null 2>&1; then
+    OA_TMP=$(mktemp -d)
+    cat > "$OA_TMP/orca" <<'OA_EOF'
+#!/usr/bin/env bash
+# Fake orca for orca-await tests; behaviour comes from files in $OA_FIX.
+case "$*" in
+    *run-show*)
+        case "$*" in
+            *"--id run_known"*) echo '{"ok":true,"result":{"runId":"run_known"}}' ;;
+            *) echo '{"ok":false,"error":{"code":"run_not_found"}}' ;;
+        esac ;;
+    *check*)
+        n=$(cat "$OA_FIX/calls" 2>/dev/null || echo 0)
+        echo $((n + 1)) > "$OA_FIX/calls"
+        if [ -f "$OA_FIX/transient_once" ] && [ "$n" = 0 ]; then
+            echo '{"ok":false,"error":{"code":"runtime_unavailable"}}'; exit 1
+        fi
+        cat "$OA_FIX/check.json" ;;
+esac
+OA_EOF
+    chmod +x "$OA_TMP/orca"
+    OA_MAIL='{"ok":true,"result":{"messages":[{"id":"msg_fix1","type":"worker_done","from":"structworker_x","subject":"Fixture report","body":"fixture body text","payload":{"taskId":"task_x","dispatchId":"ctx_x","outcome":"succeeded"}}]}}'
+    for s in mail transient refused; do mkdir -p "$OA_TMP/$s"; done
+    printf '%s' "$OA_MAIL" > "$OA_TMP/mail/check.json"
+    printf '%s' "$OA_MAIL" > "$OA_TMP/transient/check.json"
+    touch "$OA_TMP/transient/transient_once"
+    printf '%s' '{"ok":false,"error":{"code":"stable_pane_required"}}' > "$OA_TMP/refused/check.json"
+    oa_run() { # <fixture> <run_id> <timeout>
+        echo "ORCA_CLI_COMMAND='$OA_TMP/orca' OA_FIX='$OA_TMP/$1' XDG_STATE_HOME='$OA_TMP/state-$1' ORCA_AWAIT_POLL=1 ORCA_AWAIT_RETRY=0 '$HOME/.local/bin/orca-await' $2 $3"
+    }
+    run_test "orca-await reports new worker mail" \
+        "out=\$($(oa_run mail run_known 5s)); rc=\$?; [ \$rc -eq 0 ] && printf '%s' \"\$out\" | grep -q 'subject: Fixture report' && printf '%s' \"\$out\" | grep -q 'fixture body text' && printf '%s' \"\$out\" | grep -q 'outcome: succeeded'"
+    run_test "orca-await never re-reports mail it already printed" \
+        "out=\$($(oa_run mail run_known 2s)); rc=\$?; [ \$rc -eq 2 ] && ! printf '%s' \"\$out\" | grep -q 'Fixture report'"
+    run_test "orca-await fails fast on an unknown run" \
+        "out=\$($(oa_run mail run_unknown 10m) 2>&1); rc=\$?; [ \$rc -eq 1 ] && printf '%s' \"\$out\" | grep -q run_not_found"
+    run_test "orca-await retries a transient runtime_unavailable" \
+        "out=\$($(oa_run transient run_known 5s)); rc=\$?; [ \$rc -eq 0 ] && printf '%s' \"\$out\" | grep -q 'Fixture report' && [ \"\$(cat '$OA_TMP/transient/calls')\" -ge 2 ]"
+    run_test "orca-await stops on a non-transient refusal" \
+        "out=\$($(oa_run refused run_known 10m) 2>&1); rc=\$?; [ \$rc -eq 1 ] && printf '%s' \"\$out\" | grep -q stable_pane_required"
+    run_test "orca-await fails when the Orca CLI is missing" \
+        "ORCA_CLI_COMMAND=/nonexistent/orca '$HOME/.local/bin/orca-await' run_known 1m; [ \$? -eq 1 ]"
+    run_test "orca-await rejects a malformed timeout" \
+        "ORCA_CLI_COMMAND='$OA_TMP/orca' '$HOME/.local/bin/orca-await' run_known 5x; [ \$? -eq 1 ]"
+    # Upstream canary (docs/upgrade-watch.md note 11): the real CLI must still
+    # offer the flags the waiter is built on. Skipped where Orca is absent.
+    if [ "$(uname -s)" = Darwin ] && command -v orca >/dev/null 2>&1; then
+        run_test "Orca CLI still has check --peek --wait and run-show --id" \
+            "orca orchestration check --help 2>&1 | grep -q -- '--peek' && orca orchestration check --help 2>&1 | grep -q -- '--wait' && orca orchestration run-show --help 2>&1 | grep -q -- '--id'"
+    fi
+    unset -f oa_run
+    rm -rf "$OA_TMP"
+fi
+
 # gitleaks pre-commit engine: same invocation the yadm hook uses, against
 # a throwaway fixture repo (plain git on purpose — the yadm-only rule is
 # for the dotfiles repo, not isolated fixtures). The canary is assembled

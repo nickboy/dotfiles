@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# orca-await — wake a Claude Code session that coordinates Orca workers from
+# OUTSIDE Orca (a herdr pane, a plain Ghostty tab).
+#
+# THE GAP: Orca wakes a coordinator by typing into that coordinator's own Orca
+# pane. A coordinator in herdr has no Orca pane, so the wake never arrives and
+# a worker's worker_done mail sits [unhandled] until someone looks.
+#
+# THE FIX: Claude Code re-invokes a session when a command it started with
+# run_in_background exits. So start this in the background right after
+# `orca orchestration worker-start`; it blocks until NEW mail reaches the Run's
+# coordinator mailbox, prints it, and exits. See the orca-await skill.
+#
+# Why --peek, measured against Orca 1.4.322: a consuming `check` is refused
+# with stable_pane_required whenever the mailbox has no live Orca pane and no
+# active Dispatch — exactly the state once a worker has reported. --peek is
+# allowed but never marks mail read, so the IDs already reported are kept in
+# a state file. While only already-reported mail is unread, `--peek --wait`
+# returns at once; the loop then polls lightly instead of spinning.
+#
+# Orca also accepts an UNKNOWN run id silently (an empty mailbox forever), so
+# the run is confirmed with run-show before waiting: a typo fails in a second
+# instead of after the whole timeout.
+#
+# Usage: orca-await <run_id> [timeout]     timeout: 90s | 15m | 2h | N (minutes)
+# Exit:  0 new mail printed · 2 timed out (mail may still come) · 1 error
+#
+# Environment (mainly for tests):
+#   ORCA_CLI_COMMAND        Orca executable (Orca exports it in its sessions)
+#   ORCA_AWAIT_ENVIRONMENT  --environment selector (default: local)
+#   ORCA_AWAIT_POLL         seconds between polls while only seen mail is unread (15)
+#   ORCA_AWAIT_RETRY        seconds between retries of a transient error (5)
+#   ORCA_AWAIT_SLICE        longest single --wait, in seconds (300)
+set -uo pipefail
+
+usage() { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+
+case ${1:-} in
+    -h|--help) usage; exit 0 ;;
+    run_*) run=$1 ;;
+    *) echo "orca-await: expected a run id like run_abc123 (see --help)" >&2; exit 1 ;;
+esac
+
+to_seconds() {
+    case $1 in
+        *s) echo "${1%s}" ;;
+        *m) echo $(( ${1%m} * 60 )) ;;
+        *h) echo $(( ${1%h} * 3600 )) ;;
+        *)  echo $(( $1 * 60 )) ;;
+    esac
+}
+limit_arg=${2:-120}
+if ! [[ $limit_arg =~ ^[0-9]+[smh]?$ ]]; then
+    echo "orca-await: timeout must look like 90s, 15m, 2h or a number of minutes" >&2
+    exit 1
+fi
+limit=$(to_seconds "$limit_arg")
+
+# Same resolution order as Orca's own orchestration skill. On Linux a bare
+# `orca` is usually the GNOME screen reader, so never fall back to it there.
+if [ -n "${ORCA_CLI_COMMAND:-}" ]; then
+    orca_cli=$ORCA_CLI_COMMAND
+elif [ "$(uname -s)" = Linux ]; then
+    orca_cli=orca-ide
+else
+    orca_cli=orca
+fi
+if ! command -v "$orca_cli" >/dev/null 2>&1; then
+    echo "orca-await: Orca CLI '$orca_cli' not found" >&2
+    exit 1
+fi
+
+env_sel=${ORCA_AWAIT_ENVIRONMENT:-local}
+poll=${ORCA_AWAIT_POLL:-15}
+retry=${ORCA_AWAIT_RETRY:-5}
+slice=${ORCA_AWAIT_SLICE:-300}
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/orca-await"
+mkdir -p "$state_dir"
+find "$state_dir" -name '*.seen' -mtime +30 -delete 2>/dev/null
+seen="$state_dir/$run.seen"
+touch "$seen"
+
+# Reads one CLI reply on stdin. First line of output is the verdict:
+# NEW / STALE / EMPTY / ERROR <code>; NEW is followed by the report.
+classify() {
+    python3 -I -c '
+import json, sys
+seen_path = sys.argv[1]
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    print("ERROR unparseable"); sys.exit()
+if not d.get("ok"):
+    print("ERROR " + str((d.get("error") or {}).get("code") or "unknown")); sys.exit()
+msgs = (d.get("result") or {}).get("messages") or []
+with open(seen_path) as f:
+    seen = set(f.read().split())
+new = [m for m in msgs if m.get("id") and m["id"] not in seen]
+if not new:
+    print("STALE" if msgs else "EMPTY"); sys.exit()
+with open(seen_path, "a") as f:
+    for m in new:
+        f.write(m["id"] + "\n")
+print("NEW")
+print("orca-await: %d new message(s) for %s" % (len(new), sys.argv[2]))
+for m in new:
+    p = m.get("payload") or {}
+    print("--- %s · %s · from %s" % (m.get("type"), m.get("id"), m.get("from")))
+    if p.get("outcome"):
+        print("outcome: %s  task: %s  dispatch: %s"
+              % (p["outcome"], p.get("taskId"), p.get("dispatchId")))
+    print("subject: %s" % m.get("subject"))
+    print(m.get("body") or "")
+    if m.get("followUp"):
+        print("follow-up: %s" % m["followUp"])
+' "$seen" "$run"
+}
+
+# Transient: Orca busy or restarting, or no parseable reply. Anything else is
+# a real refusal and retrying it only burns the timeout.
+is_transient() {
+    case $1 in
+        "ERROR unparseable"|"ERROR runtime_unavailable"|"ERROR unknown") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+deadline=$(( $(date +%s) + limit ))
+
+# Confirm the run exists (an unknown run would otherwise wait out the timeout).
+# Transient failures here get two minutes, not the whole timeout: if Orca is
+# not answering at all at startup, saying so now beats a silent two hours.
+preflight_end=$(( $(date +%s) + 120 ))
+(( preflight_end > deadline )) && preflight_end=$deadline
+while :; do
+    reply=$("$orca_cli" orchestration run-show --environment "$env_sel" --id "$run" --json 2>/dev/null)
+    verdict=$(printf '%s' "$reply" | python3 -I -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    print("ERROR unparseable"); sys.exit()
+print("OK" if d.get("ok") else "ERROR " + str((d.get("error") or {}).get("code") or "unknown"))
+')
+    [ "$verdict" = OK ] && break
+    if is_transient "$verdict" && [ "$(date +%s)" -lt "$preflight_end" ]; then
+        sleep "$retry"; continue
+    fi
+    echo "orca-await: cannot use $run (${verdict#ERROR })" >&2
+    exit 1
+done
+
+while :; do
+    left=$(( deadline - $(date +%s) ))
+    if (( left <= 0 )); then
+        echo "orca-await: no new mail for $run within $limit_arg; it may still arrive — run orca-await again to keep waiting"
+        exit 2
+    fi
+    wait_s=$(( left < slice ? left : slice ))
+
+    verdict=$("$orca_cli" orchestration check --environment "$env_sel" \
+        --terminal "run:$run" --peek --wait --timeout-ms "$(( wait_s * 1000 ))" \
+        --json 2>/dev/null | classify)
+
+    case $verdict in
+        NEW*)  printf '%s\n' "${verdict#NEW$'\n'}"; exit 0 ;;
+        EMPTY) ;;                       # a --wait slice ran out; wait again
+        STALE) sleep "$poll" ;;         # only already-reported mail is unread
+        *)
+            if is_transient "$verdict"; then
+                sleep "$retry"
+            else
+                echo "orca-await: Orca refused the mailbox check (${verdict#ERROR })" >&2
+                exit 1
+            fi ;;
+    esac
+done

@@ -271,10 +271,3 @@ maintenance.
     `_dyld_start` for a Bun single-file binary is a symbolication limit
     and not evidence of where it stopped, and `timeout 25 command claude`
     never runs anything because `command` is a shell builtin.
-
-   It also reads `herdr pane get <id>` →
-   `.result.pane.agent_session.value` to select the transcript
-   belonging to the pane you pressed in. Renaming that field only
-   degrades to the old newest-file guess, which is wrong whenever two
-   agents share a directory — silently pasting the other pane's
-   reply. The suite asserts session-id selection beats mtime.

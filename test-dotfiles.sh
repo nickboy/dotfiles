@@ -1178,6 +1178,50 @@ UC_EOF
     rm -rf "$UC_TMP"
 fi
 
+# Run-failure fixes (2026-12-25): every maintenance run had failed for
+# weeks on causes the log never named. Each helper runs under BOTH bashes
+# the script meets — /bin/bash 3.2 via the launchd shebang, Homebrew bash
+# via `mr` (the control script calls `bash` from PATH).
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    RF_TMP=$(mktemp -d)
+    RF_LIB="unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1;"
+    mkdir -p "$RF_TMP/bob/nightly/bin" "$RF_TMP/bob/nightly-aaa1111/share/nvim" \
+             "$RF_TMP/bob/nightly-bbb2222/bin"
+    touch "$RF_TMP/bob/nightly-bbb2222/bin/nvim" "$RF_TMP/bob/nightly/bin/nvim"
+    chmod +x "$RF_TMP/bob/nightly-bbb2222/bin/nvim" "$RF_TMP/bob/nightly/bin/nvim"
+    # The subshell MUST drop git's repo variables first. This suite runs
+    # inside yadm's pre-commit hook, where git exports GIT_DIR (the yadm
+    # repo) and GIT_INDEX_FILE, and `git init <dir>` re-initialises
+    # $GIT_DIR instead of <dir>: the first version of this fixture flipped
+    # the yadm repo's core.bare to true (2026-12-25; the commit after it
+    # then failed as "bare", which is all that saved HEAD). Reproduced
+    # line by line on a decoy repo before this fix was trusted.
+    (
+        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+              GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
+        git init -q --bare "$RF_TMP/repo.git"
+        git -C "$RF_TMP" -c init.defaultBranch=master init -q work
+        git -C "$RF_TMP/work" -c user.name=t -c user.email=t@t -c commit.gpgsign=false \
+            commit -q --allow-empty -m x
+        git -C "$RF_TMP/work" push -q "$RF_TMP/repo.git" HEAD:refs/heads/master
+    ) >/dev/null 2>&1
+    for RF_BASH in /bin/bash /opt/homebrew/bin/bash; do
+        [ -x "$RF_BASH" ] || continue
+        RF_V=$("$RF_BASH" -c 'echo ${BASH_VERSINFO[0]}')
+        run_test "bob rollbacks [bash $RF_V]: flags only the dir without bin/nvim" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_bob_incomplete_rollbacks '$RF_TMP/bob'\")\" = '$RF_TMP/bob/nightly-aaa1111' ]"
+        run_test "git branch [bash $RF_V]: a live branch is ok with its sha" \
+            "$RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/repo.git' master\" | grep -qE '^ok [0-9a-f]{40}\$'"
+        run_test "git branch [bash $RF_V]: a deleted branch is missing, not unreachable" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/repo.git' dev\")\" = missing ]"
+        run_test "git branch [bash $RF_V]: no repo is unreachable" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/nope.git' master\")\" = unreachable ]"
+    done
+    run_test "Maintenance tracks a live bob branch, never the deleted dev" \
+        "grep -q '^BOB_BRANCH=\"master\"' '$HOME/daily-maintenance.sh'"
+    rm -rf "$RF_TMP"
+fi
+
 # Two causes wear one symptom in the launchd scan, and they need OPPOSITE
 # remedies: a versioned Homebrew path that moved on upgrade is a working
 # service with a stale path, while an uninstalled app leaves an agent that

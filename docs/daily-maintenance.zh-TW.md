@@ -9,10 +9,11 @@
   非互動式,並涵蓋無版本號的 cask
 - Zinit 外掛更新（`zinit update --all --quiet`）
 - Oh-My-Zsh 更新
-- Bob 自我更新：從 git dev 分支重建（SHA 快取，僅在上游推進時才重新
-  編譯）
+- Bob 自我更新：從 git master 分支重建（SHA 快取，僅在上游推進時才重新
+  編譯；分支被刪除時會明確報錯，不再誤報成「連不上」）
 - Bob（Neovim 版本管理器）nightly 更新與舊版目錄清理
-  （`bob install nightly` + `bob use nightly`）
+  （`bob install nightly` + `bob use nightly`）；缺少執行檔的 rollback
+  目錄會先移除，因為 bob 遇到它們會直接失敗
 - LazyVim 外掛更新（`nvim --headless '+Lazy! sync' +qa`）
 - Treesitter parser 更新（`nvim --headless '+TSUpdate' +qa`）
 - Homebrew 清理（`brew cleanup --prune=all`）— 移除舊版本並清除快取

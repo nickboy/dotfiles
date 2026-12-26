@@ -83,14 +83,26 @@ dm_unload() {
     launchctl bootout "$DM_DOMAIN/$DM_LABEL"
 }
 
-# Pure predicate: did a herdr version bump land while a server is live?
-# $1 = version before upgrade, $2 = after, $3 = socket path override
-# (defaults to the real socket). No side effects — the caller decides
-# how to notify. Unit-tested in test-dotfiles.sh.
-dm_herdr_strand_detected() {
-    local before="$1" after="$2"
-    local sock="${3:-$HOME/.config/herdr/herdr.sock}"
-    [ -n "$before" ] && [ "$before" != "$after" ] && [ -S "$sock" ]
+# Pure predicate: is the RUNNING herdr server older than the installed
+# binary? $1 = the text of `herdr status`. No side effects — the caller
+# decides how to notify. Unit-tested in test-dotfiles.sh.
+#
+# REPLACES dm_herdr_strand_detected, which compared `herdr --version`
+# before and after `brew upgrade`. That could only ever fire when BREW
+# moved the version, and herdr left Homebrew on 2026-08-05 — its own
+# comment admitted the check was "normally a no-op". Meanwhile the case
+# it existed to catch happens constantly by another route: `herdr update`,
+# run by herdr-sync from this very script, replaces the binary under a
+# live server. Measured 2026-09-30: the local server had been running
+# 0.9.1 against a 0.9.3 binary for two days and nothing said so.
+#
+# herdr answers the question itself, for any cause, so ask it instead of
+# inferring. Callers MUST check the socket exists first: a herdr CLI call
+# with no server running can start one, inheriting the launchd
+# environment, which is why the old check avoided the CLI entirely.
+dm_herdr_server_stale() {
+    printf '%s\n' "$1" \
+        | grep -qE '^[[:space:]]*server_binary_stale:[[:space:]]*yes[[:space:]]*$'
 }
 
 # Remove half-written packs left behind by an INTERRUPTED pack write.
@@ -291,6 +303,122 @@ dm_launch_probe() {   # $1 = seconds, rest = command and args
         124) echo hang ;;
         *)   echo "fail $rc" ;;
     esac
+}
+
+# bat theme/syntax cache vs the installed bat. Prints one of:
+#   nocustom | ok | stale <cache-version> <bat-version>
+#
+# bat only reads custom themes (Catppuccin Mocha) from a binary cache, and a
+# cache built by another bat version is REJECTED, not migrated: every `cat`
+# (aliased to bat) then prints "[bat error] … not compatible with this
+# version" and the theme silently falls back. Found 2026-12-25 after brew
+# moved bat 0.26.1 -> 0.27.0; only the pre-commit suite noticed, weeks of
+# upgrades later. Nothing custom means no cache to keep, so nothing to do.
+# BAT_CMD is overridable so the suite can drive it with a fake bat.
+dm_bat_cache_state() {
+    local bat="${BAT_CMD:-bat}" cfg cache want have
+    cfg=$("$bat" --config-dir 2>/dev/null) || { echo nocustom; return 0; }
+    # find, not `ls themes/* syntaxes/*`: one EMPTY folder makes ls exit 1
+    # even when the other holds a theme — which read as "nothing custom" on
+    # the very machine this check was written for (empty syntaxes/).
+    if [ -z "$(find "$cfg/themes" "$cfg/syntaxes" -type f -print -quit 2>/dev/null)" ]; then
+        echo nocustom; return 0
+    fi
+    cache=$("$bat" --cache-dir 2>/dev/null)
+    want=$("$bat" --version 2>/dev/null | awk '{print $2; exit}')
+    have=$(awk '/^bat_version:/{print $2; exit}' "$cache/metadata.yaml" 2>/dev/null)
+    if [ -n "$want" ] && [ "$have" = "$want" ]; then
+        echo ok
+    else
+        echo "stale ${have:-none} ${want:-unknown}"
+    fi
+}
+
+# Shellcheck every shell script named on stdin (one path per line, relative
+# to the current directory — feed it `yadm ls-files` from $HOME). Prints the
+# paths that fail, nothing when all pass. Same shebang rule and severity as
+# the suite's tracked-script pass, so maintenance and the pre-commit hook
+# agree on what "clean" means.
+#
+# Why daily: brew upgrades shellcheck itself. 0.12.0 added SC2337 and
+# herdr-sync went red with no change to the script — surfacing only at the
+# next commit, inside an unrelated change. Run after the upgrades, this
+# reports a new linter rule the day it lands.
+dm_shellcheck_tracked() {
+    local f
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        # Here-string, not `head | grep -q`: callers may run under pipefail,
+        # where that pipe can report a false failure (SC2337).
+        grep -qE '^#!/(usr/(local/)?)?bin/(env +)?(bash|sh)\b' \
+            <<<"$(head -1 "$f" 2>/dev/null)" || continue
+        shellcheck -S warning "$f" >/dev/null 2>&1 || echo "$f"
+    done
+}
+
+# Does <branch> exist on <repo>? Prints one of:
+#   ok <sha> | missing | unreachable
+#
+# One `ls-remote --heads` answers both questions, and they need different
+# reactions. The old check asked only for the branch, so "branch deleted"
+# came back empty exactly like "no network" and was logged as "could not
+# reach" — bob's `dev` branch was deleted upstream and the self-update
+# skipped quietly for weeks under that message. Bounded like
+# dm_launch_probe when a timeout command exists.
+dm_git_branch_state() {   # $1 = repo URL or path, $2 = branch
+    local tmo out sha
+    tmo="${TIMEOUT_CMD:-}"
+    [ -n "$tmo" ] || tmo=$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null)
+    if [ -n "$tmo" ] && command -v "$tmo" >/dev/null 2>&1; then
+        out=$("$tmo" 15 git ls-remote --heads "$1" 2>/dev/null) || { echo unreachable; return 0; }
+    else
+        out=$(git ls-remote --heads "$1" 2>/dev/null) || { echo unreachable; return 0; }
+    fi
+    sha=$(awk -v ref="refs/heads/$2" '$2 == ref { print $1; exit }' <<<"$out")
+    if [ -n "$sha" ]; then echo "ok $sha"; else echo missing; fi
+}
+
+# bob rollback dirs (`nightly-<hash>`) that lost their binary. Prints one
+# path per line.
+#
+# Maintenance deletes rollback dirs with `rm -rf`, which removes bin/,
+# bob.json and lib/ before share/. A run killed mid-delete (2026-12-01)
+# left a nightly-<hash> holding only share/, and bob then failed every
+# command on it — `bob ls` included — with "No such file or directory".
+# The delete only ran AFTER a successful install, so the wedge could never
+# clear itself: 24 days of "bob install nightly failed". A dir with no
+# bin/nvim can never be rolled back to, so it is safe to remove BEFORE the
+# install as well.
+dm_bob_incomplete_rollbacks() {   # $1 = bob data dir
+    local d
+    for d in "$1"/nightly-*; do
+        [ -d "$d" ] || continue
+        [ -x "$d/bin/nvim" ] || echo "$d"
+    done
+}
+
+# Run a command with its stderr ALSO copied to a file; return the
+# command's own status. The pipe is a pipeline member, so it has finished
+# writing before this returns — no race with the caller reading the file.
+dm_tee_stderr() {   # $1 = file, rest = command
+    local f="$1"
+    shift
+    { "$@" 2>&1 1>&3 3>&- | tee "$f" >&2; return "${PIPESTATUS[0]}"; } 3>&1
+}
+
+# Packages a brew run failed on, from its stderr. Prints "<name> <kind>"
+# per package, once each; kind is `download` (the network: curl resets,
+# timeouts) or `other` (anything Homebrew itself refused).
+#
+# Why: the main log only ever said "✗ FAILED (exit code: 1)". The reason
+# went to the separate error log, so a run that upgraded 10 packages and
+# lost ONE download read the same as a broken Homebrew. The detail line
+# "Error: Download failed on Cask 'x' with message: …" is skipped (the
+# name test rejects it); its summary "Error: x: Download failed for x."
+# carries the same fact once.
+dm_brew_failures() {   # $1 = captured brew stderr
+    sed -nE 's/^Error: ([[:alnum:]@._+-]+): (.*)$/\1 \2/p' "$1" 2>/dev/null \
+        | awk '!seen[$1]++ { print $1, ($2 == "Download" && $3 == "failed") ? "download" : "other" }'
 }
 
 # Detect a launchd job that FAILS EVERY TIME, which the orphan scan cannot

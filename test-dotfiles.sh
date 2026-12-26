@@ -433,15 +433,23 @@ if [ -f "$HOME/daily-maintenance.sh" ]; then
     run_test "Maintenance runs config schema checks" \
         "grep -q 'zellij setup --check' $HOME/daily-maintenance.sh && grep -q 'atuin doctor' $HOME/daily-maintenance.sh"
     # Tripwire: the maintenance run must never call the herdr CLI beyond
-    # --version — any other subcommand can auto-start a server that
-    # inherits the launchd environment (the CLAUDECODE-leak bug class).
-    # Allowed matches: --version calls, echo/notifier message strings,
-    # the socket path. Anything else fails.
-    run_test "Maintenance calls herdr CLI only with --version" \
-        "! grep -E '^[^#]*\\bherdr\\b' $HOME/daily-maintenance.sh | grep -v -e '--version' -e echo -e terminal-notifier -e '\\-message' -e '\\.sock' | grep -q ."
+    # the read-only forms allowed here — any other subcommand can
+    # auto-start a server that inherits the launchd environment (the
+    # CLAUDECODE-leak bug class).
+    #
+    # `herdr status` was added to the allowlist on evidence, not on
+    # assumption: run against a host whose server had just been stopped, it
+    # printed "status: not running" rather than starting one (measured
+    # 2026-09-30 on 0.9.3). The call site also guards on the socket
+    # existing, so it only ever speaks to a server that is already up.
+    #
+    # Allowed matches: --version, `herdr status`, echo/notifier message
+    # strings, the socket path. Anything else fails.
+    run_test "Maintenance calls herdr CLI only in read-only forms" \
+        "! grep -E '^[^#]*\\bherdr\\b' $HOME/daily-maintenance.sh | grep -v -e '--version' -e 'herdr status' -e echo -e terminal-notifier -e '\\-message' -e '\\.sock' | grep -q ."
     # The strand guard depends on the shared lib being sourced.
     run_test "Maintenance sources daily-maintenance-lib.sh" \
-        "grep -qE '^source .*daily-maintenance-lib.sh' $HOME/daily-maintenance.sh && grep -q 'dm_herdr_strand_detected' $HOME/daily-maintenance.sh"
+        "grep -qE '^source .*daily-maintenance-lib.sh' $HOME/daily-maintenance.sh && grep -q 'dm_herdr_server_stale' $HOME/daily-maintenance.sh"
     # Failures must reach the desktop, not just the log (the bob wedge
     # was recorded daily for a month and surfaced never)
     run_test "Maintenance notifies on failed tasks" \
@@ -569,6 +577,49 @@ if [ -f "$HOME/Brewfile" ]; then
     fi
 fi
 
+# The repo's history was rewritten 2026-10-04 to remove employer-identifying
+# strings (a work email in author fields, internal host and product names).
+# Nothing else enforces that they stay out. The risk is an old copy coming
+# back: any clone, branch or stash made BEFORE the rewrite still carries the
+# old strings (the ones on the Mac mini and the work laptop included), and
+# pushing or merging one re-publishes what the rewrite removed.
+#
+# Scoped to tracked files, because that is what a push can publish. The token
+# list is deliberately literal rather than a broad pattern — "corp" or "vpn"
+# would fire on the SSH documentation in README.md, and a check that cries
+# wolf gets deleted. These are the exact spellings the rewrite replaced.
+#
+# A grep that finds nothing is indistinguishable from a grep that never ran,
+# so the control below asserts the scan actually reached the tree.
+# Each token is written with one letter in a character class, e.g. d[e]vvm.
+# The regex still matches the real string, but this FILE does not match the
+# regex — without that, the scan finds its own token list and the check fails
+# on a clean tree. Found the hard way: the first version failed immediately.
+EMPLOYER_TOKENS='d[e]vvm|d[e]vserver|f[a]cebook|W[o]rkplace post|@m[e]ta\.com|@w[a]lmart\.com'
+# File list must work in BOTH environments. `yadm ls-files` is empty on CI,
+# which has no yadm — the scan then reads nothing and the check passes for
+# the worst possible reason. CI caught exactly that: the main check went
+# green while the control went red. Fall back to `git ls-files` (CI checks
+# the repo out normally), then to find(1).
+if yadm ls-files >/dev/null 2>&1 && [ -n "$(yadm ls-files 2>/dev/null | head -1)" ]; then
+    EMPLOYER_FILES() { yadm ls-files -z 2>/dev/null; }
+elif git ls-files >/dev/null 2>&1 && [ -n "$(git ls-files 2>/dev/null | head -1)" ]; then
+    EMPLOYER_FILES() { git ls-files -z 2>/dev/null; }
+else
+    EMPLOYER_FILES() { find . -path ./.git -prune -o -type f -print0 2>/dev/null; }
+fi
+EMPLOYER_HITS=$(EMPLOYER_FILES \
+    | xargs -0 grep -lEi "$EMPLOYER_TOKENS" 2>/dev/null | tr '\n' ' ')
+run_test "no employer-identifying strings in tracked files" \
+    "[ -z \"$(echo "$EMPLOYER_HITS" | tr -d '[:space:]')\" ]"
+[ -n "$EMPLOYER_HITS" ] && echo -e "  ${YELLOW}found in: $EMPLOYER_HITS${NC}"
+# Positive control: the same pipeline with a token the repo certainly contains
+# must find something. If this fails the scan above proved nothing.
+EMPLOYER_CONTROL=$(EMPLOYER_FILES \
+    | xargs -0 grep -lE 'herdr' 2>/dev/null | head -1)
+run_test "…and that scan actually reached the tree" \
+    "[ -n '$EMPLOYER_CONTROL' ]"
+
 # yazi's preview backends fail SILENTLY: a missing one renders a blank pane
 # with no error anywhere. ueberzugpp taught this the expensive way — it was
 # hand-installed and never declared, so a rebuilt machine just quietly lost
@@ -600,9 +651,13 @@ fi
 if command -v ghostty >/dev/null 2>&1; then
     run_test "Ghostty config valid" "ghostty +validate-config"
     if [ -f "$HOME/.config/ghostty/config" ]; then
-        SCROLLBACK=$(sed -n 's/^scrollback-limit *=  *\([0-9]*\)/\1/p' "$HOME/.config/ghostty/config" 2>/dev/null)
+        # Ghostty 1.4 renamed scrollback-limit to scrollback-limit-bytes. The
+        # old name still works as a deprecated alias, but this config tracks
+        # current Ghostty, so require the new spelling: reverting to the old
+        # one reads as "missing" here and fails rather than passing quietly.
+        SCROLLBACK=$(sed -n 's/^scrollback-limit-bytes *=  *\([0-9]*\)/\1/p' "$HOME/.config/ghostty/config" 2>/dev/null | head -1)
         SCROLLBACK=${SCROLLBACK:-0}
-        run_test "Ghostty scrollback-limit >= 1000000" "[ \"$SCROLLBACK\" -ge 1000000 ]"
+        run_test "Ghostty scrollback-limit-bytes >= 1000000" "[ \"$SCROLLBACK\" -ge 1000000 ]"
     fi
 fi
 
@@ -789,9 +844,9 @@ if [ -f "$HOME/.config/atuin/config.toml" ]; then
     #   Daemon running (needs restart) stale — restart after an upgrade
     #   Daemon is not running          service never started
     if command -v atuin >/dev/null 2>&1 && grep -A12 '\[daemon\]' "$HOME/.config/atuin/config.toml" 2>/dev/null | grep -qE '^enabled = true'; then
-        run_test "atuin daemon running and current when enabled" \
-            "[ \"\$(atuin daemon status 2>&1 | head -1)\" = 'Daemon running' ]"
-    fi
+    run_test "atuin daemon running and current when enabled" \
+        "[ \"\$(atuin daemon status 2>&1 | head -1)\" = 'Daemon running' ]"
+fi
 fi
 
 # Validate sesh config (TOML syntax)
@@ -1009,19 +1064,31 @@ echo
 # NOTE: never lint '**/*.md' from ~ — it scans the whole home dir and hangs.
 # -z/-0 keeps filenames with spaces intact and skips the run on empty input.
 echo -e "${YELLOW}13. Markdown Lint${NC}"
-if command -v npx >/dev/null 2>&1; then
-    # Locally the tracked files come from yadm; in CI checkouts from git.
-    if command -v yadm >/dev/null 2>&1 && yadm ls-files >/dev/null 2>&1; then
-        run_test "markdownlint on tracked markdown files" \
-            "yadm ls-files -z '*.md' | xargs -0 npx markdownlint-cli"
-    elif git rev-parse --git-dir >/dev/null 2>&1; then
-        run_test "markdownlint on tracked markdown files" \
-            "git ls-files -z '*.md' | xargs -0 npx markdownlint-cli"
-    else
-        echo -e "${YELLOW}  Not a yadm/git repo; skipping markdown lint${NC}"
-    fi
+# `command -v npx` only proves the LAUNCHER exists. npx still has to fetch
+# markdownlint-cli, and where the registry is unreachable that fetch fails
+# and clean markdown is reported as a LINT FAILURE. Measured on the work
+# laptop: npx returns 503, every tracked file lints clean, and the suite
+# said "Failed: markdownlint on tracked markdown files". A failure that
+# means "could not ask" trains you to ignore the one that means "wrong".
+# So resolve a linter that actually RUNS, and skip loudly otherwise.
+MDLINT=""
+if command -v markdownlint >/dev/null 2>&1; then
+    MDLINT="markdownlint"
+elif command -v npx >/dev/null 2>&1 && npx markdownlint-cli --version >/dev/null 2>&1; then
+    MDLINT="npx markdownlint-cli"
+fi
+
+if [ -z "$MDLINT" ]; then
+    echo -e "${YELLOW}  no runnable markdownlint (not installed; npx could not fetch it); skipping — CI enforces it${NC}"
+# Locally the tracked files come from yadm; in CI checkouts from git.
+elif command -v yadm >/dev/null 2>&1 && yadm ls-files >/dev/null 2>&1; then
+    run_test "markdownlint on tracked markdown files" \
+        "yadm ls-files -z '*.md' | xargs -0 $MDLINT"
+elif git rev-parse --git-dir >/dev/null 2>&1; then
+    run_test "markdownlint on tracked markdown files" \
+        "git ls-files -z '*.md' | xargs -0 $MDLINT"
 else
-    echo -e "${YELLOW}  npx not available; skipping markdown lint (CI will enforce it)${NC}"
+    echo -e "${YELLOW}  Not a yadm/git repo; skipping markdown lint${NC}"
 fi
 # The README split moved sections into docs/ pages — every relative .md
 # link in the READMEs and docs/ must resolve, or the split rots silently.
@@ -1103,6 +1170,122 @@ if [ -f "$HOME/daily-maintenance-lib.sh" ] &&
         "[ \"\$(TIMEOUT_CMD=/nonexistent-timeout dm_launch_probe 2 /usr/bin/true)\" = skipped ]"
 elif [ -f "$HOME/daily-maintenance-lib.sh" ]; then
     echo -e "${YELLOW}  ↷ launch-probe tests skipped: no timeout/gtimeout on this machine${NC}"
+fi
+
+# Upgrade canaries added after a bat and a shellcheck upgrade both broke
+# things that only the pre-commit hook noticed (2026-12-25). A FAKE bat
+# drives dm_bat_cache_state through every verdict, including the one that
+# bit while writing it: themes/ holds a theme but syntaxes/ is EMPTY.
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    UC_TMP=$(mktemp -d)
+    mkdir -p "$UC_TMP/cfg/themes" "$UC_TMP/cfg/syntaxes" "$UC_TMP/cache"
+    cat > "$UC_TMP/bat" <<'UC_EOF'
+#!/usr/bin/env bash
+case "$1" in
+    --config-dir) echo "$UC_CFG" ;;
+    --cache-dir)  echo "$UC_CACHE" ;;
+    --version)    echo "bat 0.27.0 (fake)" ;;
+esac
+UC_EOF
+    chmod +x "$UC_TMP/bat"
+    UC_RUN="source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1; BAT_CMD='$UC_TMP/bat' UC_CFG='$UC_TMP/cfg' UC_CACHE='$UC_TMP/cache' dm_bat_cache_state"
+    run_test "bat cache: nothing custom needs no cache" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = nocustom ]"
+    touch "$UC_TMP/cfg/themes/Catppuccin Mocha.tmTheme"
+    run_test "bat cache: a theme with an EMPTY syntaxes/ still counts" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = 'stale none 0.27.0' ]"
+    printf 'bat_version: 0.26.1\n' > "$UC_TMP/cache/metadata.yaml"
+    run_test "bat cache: built by an older bat is stale, both versions named" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = 'stale 0.26.1 0.27.0' ]"
+    printf 'bat_version: 0.27.0\n' > "$UC_TMP/cache/metadata.yaml"
+    run_test "bat cache: built by this bat is ok" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = ok ]"
+    if command -v shellcheck >/dev/null 2>&1; then
+        mkdir -p "$UC_TMP/sc"
+        printf '#!/usr/bin/env bash\nset -o pipefail\nx=$(date)\nprintf "%%s" "$x" | grep -q 20 && echo y\n' > "$UC_TMP/sc/racy.sh"
+        printf '#!/usr/bin/env bash\necho ok\n' > "$UC_TMP/sc/clean.sh"
+        printf '#!/bin/zsh\nprint $undefined[1]\n' > "$UC_TMP/sc/z.zsh"
+        printf 'not a script $x\n' > "$UC_TMP/sc/notes.txt"
+        run_test "tracked shellcheck: flags exactly the failing bash script" \
+            "[ \"\$(cd '$UC_TMP/sc' && printf '%s\n' racy.sh clean.sh z.zsh notes.txt missing.sh | bash -c \"source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1; dm_shellcheck_tracked\")\" = racy.sh ]"
+    fi
+    run_test "Maintenance runs the ghostty, bat-cache and shellcheck canaries" \
+        "grep -q '+validate-config' '$HOME/daily-maintenance.sh' && grep -q 'dm_bat_cache_state' '$HOME/daily-maintenance.sh' && grep -q 'dm_shellcheck_tracked' '$HOME/daily-maintenance.sh'"
+    rm -rf "$UC_TMP"
+fi
+
+# Run-failure fixes (2026-12-25): every maintenance run had failed for
+# weeks on causes the log never named. Each helper runs under BOTH bashes
+# the script meets — /bin/bash 3.2 via the launchd shebang, Homebrew bash
+# via `mr` (the control script calls `bash` from PATH).
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    RF_TMP=$(mktemp -d)
+    RF_LIB="unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1;"
+    # Real lines from the Dec 24 and Dec 4 error logs.
+    cat > "$RF_TMP/brew.err" <<'RF_EOF'
+==> Fetching downloads for: wechat
+Error: Download failed on Cask 'wechat' with message: Download failed: https://dldir1.qq.com/x.dmg
+curl: (56) Recv failure: Connection reset by peer
+Error: wechat: Download failed for wechat.
+Error: wechat: Download failed for wechat.
+Error: foo-app: It seems there is already an App at '/Applications/Foo.app'.
+Error: An exception occurred within a child process:
+RF_EOF
+    mkdir -p "$RF_TMP/bob/nightly/bin" "$RF_TMP/bob/nightly-aaa1111/share/nvim" \
+             "$RF_TMP/bob/nightly-bbb2222/bin"
+    touch "$RF_TMP/bob/nightly-bbb2222/bin/nvim" "$RF_TMP/bob/nightly/bin/nvim"
+    chmod +x "$RF_TMP/bob/nightly-bbb2222/bin/nvim" "$RF_TMP/bob/nightly/bin/nvim"
+    # The subshell MUST drop git's repo variables first. This suite runs
+    # inside yadm's pre-commit hook, where git exports GIT_DIR (the yadm
+    # repo) and GIT_INDEX_FILE, and `git init <dir>` re-initialises
+    # $GIT_DIR instead of <dir>: the first version of this fixture flipped
+    # the yadm repo's core.bare to true (2026-12-25; the commit after it
+    # then failed as "bare", which is all that saved HEAD). Reproduced
+    # line by line on a decoy repo before this fix was trusted.
+    (
+        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+              GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
+        git init -q --bare "$RF_TMP/repo.git"
+        git -C "$RF_TMP" -c init.defaultBranch=master init -q work
+        git -C "$RF_TMP/work" -c user.name=t -c user.email=t@t -c commit.gpgsign=false \
+            commit -q --allow-empty -m x
+        git -C "$RF_TMP/work" push -q "$RF_TMP/repo.git" HEAD:refs/heads/master
+    ) >/dev/null 2>&1
+    for RF_BASH in /bin/bash /opt/homebrew/bin/bash; do
+        [ -x "$RF_BASH" ] || continue
+        RF_V=$("$RF_BASH" -c 'echo ${BASH_VERSINFO[0]}')
+        run_test "brew failures [bash $RF_V]: one line per package, download vs other" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_brew_failures '$RF_TMP/brew.err'\" | tr '\n' ';')\" = 'wechat download;foo-app other;' ]"
+        run_test "bob rollbacks [bash $RF_V]: flags only the dir without bin/nvim" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_bob_incomplete_rollbacks '$RF_TMP/bob'\")\" = '$RF_TMP/bob/nightly-aaa1111' ]"
+        run_test "git branch [bash $RF_V]: a live branch is ok with its sha" \
+            "$RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/repo.git' master\" | grep -qE '^ok [0-9a-f]{40}\$'"
+        run_test "git branch [bash $RF_V]: a deleted branch is missing, not unreachable" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/repo.git' dev\")\" = missing ]"
+        run_test "git branch [bash $RF_V]: no repo is unreachable" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/nope.git' master\")\" = unreachable ]"
+        run_test "tee stderr [bash $RF_V]: keeps the exit code, copies only stderr" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_tee_stderr '$RF_TMP/t.err' bash -c 'echo OUT; echo ERR >&2; exit 3' 2>/dev/null; echo rc=\\\$?\")\" = \"\$(printf 'OUT\nrc=3')\" ] && [ \"\$(cat '$RF_TMP/t.err')\" = ERR ]"
+    done
+    # The bash re-exec guard, lifted from the script itself so the test
+    # follows the code: modern bash when it starts, /bin/bash when not.
+    if [ -x /opt/homebrew/bin/bash ]; then
+        { echo '#!/bin/bash'; sed -n '/^DM_MODERN_BASH=/,/^fi$/p' "$HOME/daily-maintenance.sh"
+          echo 'echo "${BASH_VERSINFO[0]} $*"'; } > "$RF_TMP/guard.sh"
+        printf '#!/bin/sh\nexit 1\n' > "$RF_TMP/brokenbash"
+        chmod +x "$RF_TMP/guard.sh" "$RF_TMP/brokenbash"
+        run_test "bash guard: the launchd shebang path re-execs into bash 5, args kept" \
+            "[ \"\$('$RF_TMP/guard.sh' --auto)\" = '5 --auto' ]"
+        run_test "bash guard: a missing brew bash falls back to /bin/bash" \
+            "[ \"\$(DM_MODERN_BASH=/nonexistent '$RF_TMP/guard.sh' --auto)\" = '3 --auto' ]"
+        run_test "bash guard: a brew bash that will not start falls back too" \
+            "[ \"\$(DM_MODERN_BASH='$RF_TMP/brokenbash' '$RF_TMP/guard.sh' --auto)\" = '3 --auto' ]"
+    fi
+    run_test "Maintenance tracks a live bob branch, never the deleted dev" \
+        "grep -q '^BOB_BRANCH=\"master\"' '$HOME/daily-maintenance.sh'"
+    run_test "Maintenance captures brew stderr on both upgrade steps" \
+        "[ \"\$(grep -cE 'run_command .*dm_tee_stderr .*brew upgrade' '$HOME/daily-maintenance.sh')\" -ge 3 ]"
+    rm -rf "$RF_TMP"
 fi
 
 # The orphan scan asks whether a program PATH exists. A job whose path is
@@ -1377,33 +1560,42 @@ if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
     rm -rf "$PG_DIR"
 fi
 
-# dm_herdr_strand_detected: pure predicate from daily-maintenance-lib.sh.
-# Since herdr left Homebrew (2026-08-05) the maintenance call site is a
-# no-op TRIPWIRE (fires only if a brew copy is mistakenly reinstalled
-# and auto-upgraded) — the predicate's semantics are unchanged, so
-# these polarity tests stand as-is.
-# A real unix socket is required for the -S branch; python3 binds one in
-# a temp dir so all four polarities are exercised.
+# dm_herdr_server_stale: pure predicate from daily-maintenance-lib.sh.
+# It reads herdr's own `server_binary_stale` field, so the fixtures are
+# `herdr status` TEXT and the unix-socket bind the old predicate needed
+# is gone. The socket guard moved to the CALL SITE, where it stops a herdr
+# CLI call from starting a server under launchd; that is asserted below
+# rather than here, because the predicate no longer knows about it.
 if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
     HERDR_UT_DIR=$(mktemp -d)
-    python3 -c "import socket; socket.socket(socket.AF_UNIX).bind('$HERDR_UT_DIR/live.sock')" 2>/dev/null
-    UT_SRC="source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1;"
-    # macOS caps unix socket paths at ~104 bytes; if the bind failed
-    # (long CI temp dir), skip the two socket-positive cases instead of
-    # reporting a false failure.
-    if [ -S "$HERDR_UT_DIR/live.sock" ]; then
-        run_test "herdr strand: mismatch + live socket -> detected" \
-            "bash -c \"$UT_SRC dm_herdr_strand_detected 'herdr 1.0' 'herdr 2.0' '$HERDR_UT_DIR/live.sock'\""
-        run_test "herdr strand: same version -> silent" \
-            "bash -c \"$UT_SRC ! dm_herdr_strand_detected 'herdr 1.0' 'herdr 1.0' '$HERDR_UT_DIR/live.sock'\""
-    else
-        echo -e "  ${YELLOW}ℹ️  unix socket bind unavailable; skipping socket-positive cases${NC}"
-    fi
-    run_test "herdr strand: no socket -> silent" \
-        "bash -c \"$UT_SRC ! dm_herdr_strand_detected 'herdr 1.0' 'herdr 2.0' '$HERDR_UT_DIR/missing.sock'\""
-    run_test "herdr strand: herdr absent (empty before) -> silent" \
-        "bash -c \"$UT_SRC ! dm_herdr_strand_detected '' 'herdr 2.0' '$HERDR_UT_DIR/live.sock'\""
+    UT_SRC="source $HOME/daily-maintenance-lib.sh >/dev/null 2>&1;"
+    printf 'server:\n  status: running\n  version: 0.9.1\nupdate:\n  restart_needed: no\n  server_binary_stale: yes\n' \
+        > "$HERDR_UT_DIR/stale.txt"
+    printf 'server:\n  status: running\n  version: 0.9.3\nupdate:\n  restart_needed: no\n  server_binary_stale: no\n' \
+        > "$HERDR_UT_DIR/fresh.txt"
+    printf 'status: not running\nsocket: /x/herdr.sock\n' > "$HERDR_UT_DIR/down.txt"
+    # `restart_needed: no` sits next to it in real output and reads like the
+    # answer while meaning something else (protocol compatibility). A
+    # predicate keying on the wrong line would pass every case above, so
+    # pin the distinction: stale=yes and restart_needed=no together.
+    printf 'update:\n  restart_needed: yes\n  server_binary_stale: no\n' \
+        > "$HERDR_UT_DIR/restart-only.txt"
+
+    run_test "herdr stale: server_binary_stale yes -> detected" \
+        "bash -c '$UT_SRC dm_herdr_server_stale \"\$(cat $HERDR_UT_DIR/stale.txt)\"'"
+    run_test "herdr stale: server_binary_stale no -> silent" \
+        "bash -c '$UT_SRC ! dm_herdr_server_stale \"\$(cat $HERDR_UT_DIR/fresh.txt)\"'"
+    run_test "herdr stale: server down -> silent" \
+        "bash -c '$UT_SRC ! dm_herdr_server_stale \"\$(cat $HERDR_UT_DIR/down.txt)\"'"
+    run_test "herdr stale: restart_needed is NOT the field it keys on" \
+        "bash -c '$UT_SRC ! dm_herdr_server_stale \"\$(cat $HERDR_UT_DIR/restart-only.txt)\"'"
+    run_test "herdr stale: empty input -> silent" \
+        "bash -c '$UT_SRC ! dm_herdr_server_stale \"\"'"
     rm -rf "$HERDR_UT_DIR"
+
+    # The CLI must only be called when a server is already running.
+    run_test "herdr stale: call site guards on the socket before the CLI" \
+        "grep -qE '^if \[ -S \"\\\$HERDR_SOCK\" \]; then' $HOME/daily-maintenance.sh"
 fi
 
 # claude-copy-last: fixture-based extraction. The transcript JSONL is
@@ -1636,18 +1828,76 @@ CS_STUB
     # which reads as "Claude Code broke" and hides that a delegate exists.
     CS_IN='{"session_id":"utcs-del","model":{"display_name":"Opus"},"workspace":{"current_dir":"'"$HOME"'"},"cost":{"total_cost_usd":0.5,"total_duration_ms":1000}}'
     run_test "statusline delegate: unset renders our own line" \
-        "printf '%s' '$CS_IN' | '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -q 'Opus'"
+        "printf '%s' '$CS_IN' | CLAUDE_STATUSLINE_IGNORE_CONFIG=1 '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -q 'Opus'"
     run_test "statusline delegate: set replaces the rendered line" \
-        "printf '%s' '$CS_IN' | STATUSLINE_DISPLAY_DELEGATE=\"printf DELEGATED\" '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -qx 'DELEGATED'"
+        "printf '%s' '$CS_IN' | CLAUDE_STATUSLINE_IGNORE_CONFIG=1 STATUSLINE_DISPLAY_DELEGATE=\"printf DELEGATED\" '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -qx 'DELEGATED'"
     run_test "statusline delegate: …and suppresses ours, not just appends" \
-        "! { printf '%s' '$CS_IN' | STATUSLINE_DISPLAY_DELEGATE=\"printf DELEGATED\" '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -q 'Opus'; }"
+        "! { printf '%s' '$CS_IN' | CLAUDE_STATUSLINE_IGNORE_CONFIG=1 STATUSLINE_DISPLAY_DELEGATE=\"printf DELEGATED\" '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -q 'Opus'; }"
     run_test "statusline delegate: a missing command falls back, never blank" \
-        "printf '%s' '$CS_IN' | STATUSLINE_DISPLAY_DELEGATE=/nonexistent/xyz '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -q 'Opus'"
+        "printf '%s' '$CS_IN' | CLAUDE_STATUSLINE_IGNORE_CONFIG=1 STATUSLINE_DISPLAY_DELEGATE=/nonexistent/xyz '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -q 'Opus'"
     run_test "statusline delegate: a silent non-zero exit falls back too" \
-        "printf '%s' '$CS_IN' | STATUSLINE_DISPLAY_DELEGATE='exit 1' '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -q 'Opus'"
+        "printf '%s' '$CS_IN' | CLAUDE_STATUSLINE_IGNORE_CONFIG=1 STATUSLINE_DISPLAY_DELEGATE='exit 1' '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -q 'Opus'"
     run_test "statusline delegate: receives the same stdin JSON" \
-        "printf '%s' '$CS_IN' | STATUSLINE_DISPLAY_DELEGATE=\"jq -r .session_id\" '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -qx 'utcs-del'"
+        "printf '%s' '$CS_IN' | CLAUDE_STATUSLINE_IGNORE_CONFIG=1 STATUSLINE_DISPLAY_DELEGATE=\"jq -r .session_id\" '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -qx 'utcs-del'"
     rm -rf "$CS_TMP" /tmp/claude-statusline-name-utcs /tmp/claude-statusline-tabcheck-utcs /tmp/claude-tabname-w1-t9
+fi
+
+# orca-await: fixture tests against a FAKE orca CLI, so they run on CI with
+# no Orca installed. Each scenario gets its own fixture dir and state dir.
+# The waiter's contract: report NEW mail once, never re-report it, fail fast
+# on an unknown run / missing CLI / real refusal, retry only transient errors.
+if [ -x "$HOME/.local/bin/orca-await" ] && command -v python3 >/dev/null 2>&1; then
+    OA_TMP=$(mktemp -d)
+    cat > "$OA_TMP/orca" <<'OA_EOF'
+#!/usr/bin/env bash
+# Fake orca for orca-await tests; behaviour comes from files in $OA_FIX.
+case "$*" in
+    *run-show*)
+        case "$*" in
+            *"--id run_known"*) echo '{"ok":true,"result":{"runId":"run_known"}}' ;;
+            *) echo '{"ok":false,"error":{"code":"run_not_found"}}' ;;
+        esac ;;
+    *check*)
+        n=$(cat "$OA_FIX/calls" 2>/dev/null || echo 0)
+        echo $((n + 1)) > "$OA_FIX/calls"
+        if [ -f "$OA_FIX/transient_once" ] && [ "$n" = 0 ]; then
+            echo '{"ok":false,"error":{"code":"runtime_unavailable"}}'; exit 1
+        fi
+        cat "$OA_FIX/check.json" ;;
+esac
+OA_EOF
+    chmod +x "$OA_TMP/orca"
+    OA_MAIL='{"ok":true,"result":{"messages":[{"id":"msg_fix1","type":"worker_done","from":"structworker_x","subject":"Fixture report","body":"fixture body text","payload":{"taskId":"task_x","dispatchId":"ctx_x","outcome":"succeeded"}}]}}'
+    for s in mail transient refused; do mkdir -p "$OA_TMP/$s"; done
+    printf '%s' "$OA_MAIL" > "$OA_TMP/mail/check.json"
+    printf '%s' "$OA_MAIL" > "$OA_TMP/transient/check.json"
+    touch "$OA_TMP/transient/transient_once"
+    printf '%s' '{"ok":false,"error":{"code":"stable_pane_required"}}' > "$OA_TMP/refused/check.json"
+    oa_run() { # <fixture> <run_id> <timeout>
+        echo "ORCA_CLI_COMMAND='$OA_TMP/orca' OA_FIX='$OA_TMP/$1' XDG_STATE_HOME='$OA_TMP/state-$1' ORCA_AWAIT_POLL=1 ORCA_AWAIT_RETRY=0 '$HOME/.local/bin/orca-await' $2 $3"
+    }
+    run_test "orca-await reports new worker mail" \
+        "out=\$($(oa_run mail run_known 5s)); rc=\$?; [ \$rc -eq 0 ] && printf '%s' \"\$out\" | grep -q 'subject: Fixture report' && printf '%s' \"\$out\" | grep -q 'fixture body text' && printf '%s' \"\$out\" | grep -q 'outcome: succeeded'"
+    run_test "orca-await never re-reports mail it already printed" \
+        "out=\$($(oa_run mail run_known 2s)); rc=\$?; [ \$rc -eq 2 ] && ! printf '%s' \"\$out\" | grep -q 'Fixture report'"
+    run_test "orca-await fails fast on an unknown run" \
+        "out=\$($(oa_run mail run_unknown 10m) 2>&1); rc=\$?; [ \$rc -eq 1 ] && printf '%s' \"\$out\" | grep -q run_not_found"
+    run_test "orca-await retries a transient runtime_unavailable" \
+        "out=\$($(oa_run transient run_known 5s)); rc=\$?; [ \$rc -eq 0 ] && printf '%s' \"\$out\" | grep -q 'Fixture report' && [ \"\$(cat '$OA_TMP/transient/calls')\" -ge 2 ]"
+    run_test "orca-await stops on a non-transient refusal" \
+        "out=\$($(oa_run refused run_known 10m) 2>&1); rc=\$?; [ \$rc -eq 1 ] && printf '%s' \"\$out\" | grep -q stable_pane_required"
+    run_test "orca-await fails when the Orca CLI is missing" \
+        "ORCA_CLI_COMMAND=/nonexistent/orca '$HOME/.local/bin/orca-await' run_known 1m; [ \$? -eq 1 ]"
+    run_test "orca-await rejects a malformed timeout" \
+        "ORCA_CLI_COMMAND='$OA_TMP/orca' '$HOME/.local/bin/orca-await' run_known 5x; [ \$? -eq 1 ]"
+    # Upstream canary (docs/upgrade-watch.md note 11): the real CLI must still
+    # offer the flags the waiter is built on. Skipped where Orca is absent.
+    if [ "$(uname -s)" = Darwin ] && command -v orca >/dev/null 2>&1; then
+        run_test "Orca CLI still has check --peek --wait and run-show --id" \
+            "orca orchestration check --help 2>&1 | grep -q -- '--peek' && orca orchestration check --help 2>&1 | grep -q -- '--wait' && orca orchestration run-show --help 2>&1 | grep -q -- '--id'"
+    fi
+    unset -f oa_run
+    rm -rf "$OA_TMP"
 fi
 
 # gitleaks pre-commit engine: same invocation the yadm hook uses, against

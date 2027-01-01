@@ -1259,7 +1259,8 @@ shellcheck *.sh  # 若已透過 brew 安裝
 
 採用 [MIT License](LICENSE)。從其他專案複製的檔案仍依原本的授權,例如
 `.config/nvim` 裡的 LazyVim starter 檔案([Apache 2.0](.config/nvim/LICENSE))
-以及 Kitty 和 Zellij 的 Catppuccin 主題。
+以及 Kitty 和 Zellij 的 Catppuccin 主題。另見
+[Ghostty shader 的來源說明](.config/ghostty/shaders/README.md)。
 
 個人 dotfiles — 使用風險自負。歡迎參考或複製您需要的部分。
 

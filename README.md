@@ -1314,6 +1314,12 @@ Feel free to fork and submit pull requests. Some guidelines:
 
 ## 📝 License
 
+Released under the [MIT License](LICENSE). Files copied from other projects
+keep their own license, for example the LazyVim starter files in
+`.config/nvim` ([Apache 2.0](.config/nvim/LICENSE)) and the Catppuccin themes
+for Kitty and Zellij. See also the
+[notes on the Ghostty shaders](.config/ghostty/shaders/README.md).
+
 Personal dotfiles - use at your own risk. Feel free to take inspiration or
 copy what you need.
 

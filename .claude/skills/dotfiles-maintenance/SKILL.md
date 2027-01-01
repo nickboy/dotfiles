@@ -26,6 +26,13 @@ Runs automatically at 9:00 AM via launchd (with catch-up if laptop was off):
 6. `nvim --headless '+Lazy! sync' +qa` — LazyVim plugin sync
 7. `nvim --headless '+TSUpdate' +qa` — Treesitter parser updates
 8. `brew cleanup --prune=all` — Cleanup old versions and cache
+9. Upgrade canaries ("Config schema checks") — after the upgrades, catch
+   what they broke the same day: yazi, zellij, atuin and tmux parse their
+   configs; Ghostty `+validate-config`; a bounded `claude --version`
+   launch probe; the bat theme cache is rebuilt if another bat version
+   built it; and shellcheck re-checks every tracked script, since a new
+   shellcheck rule can fail an unchanged one. History and canaries per
+   tool: `docs/upgrade-watch.md`
 
 ## Quick Access Aliases
 

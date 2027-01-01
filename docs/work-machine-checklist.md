@@ -162,7 +162,8 @@ this repo — most common) or **fresh clone**. Update path first.
 - [ ] **Undo the 1Password binding for `github.com`, or ssh has no key
   here.** Tracked `.ssh/config.d/10-github-1password.conf` points
   `github.com` at the 1Password agent, which a work machine does not
-  run. `config.d` is first-match-wins, so override it from a file that
+  run. `config.d` is first-obtained-value-wins (NOT most-specific-wins),
+  so override it from a file that
   sorts EARLIER — the working value on this machine is two lines:
 
   ```sshconfig
@@ -384,7 +385,7 @@ claim was never verified and is removed rather than reworded.
   command -v gtimeout && gtimeout --foreground 1 true && echo ok
   ```
 
-- [ ] **`~/.ssh/config.d/*` is first-match-wins, and `00-defaults.conf`
+- [ ] **`~/.ssh/config.d/*` is first-obtained-value-wins, and `00-defaults.conf`
   has a `Host *` block.** ssh takes the FIRST value it sees for each
   keyword and reads the directory in glob order, so a per-host block
   in a later file is silently ignored for anything `Host *` already
@@ -507,9 +508,13 @@ not.
   yadm check-ignore -v ~/.zshrc.local
   ```
 
-- [ ] **`00-defaults.conf` sets `IdentitiesOnly yes` for `Host *`.**
-  ssh then ignores agent-provided keys and offers ONLY what a matching
-  `IdentityFile` names. A remote with no host block falls back to
+- [ ] **`00-defaults.conf` sets `IdentitiesOnly yes` for
+  `Host * !github.com`.** ssh then ignores agent-provided keys and
+  offers ONLY what a matching `IdentityFile` names. github.com is
+  excluded so the 1Password agent can be used there; if this machine
+  needs the strict behaviour for github.com too, add a file sorting
+  BEFORE `00-` (e.g. `0-corp-github.conf`) setting it back to `yes`,
+  because first-obtained-value wins. A remote with no host block falls back to
   `~/.ssh/id_rsa` and fails with a bare
   `Permission denied (publickey,password,...)` that names no cause.
   Ask the resolver, never the files:

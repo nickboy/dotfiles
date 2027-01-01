@@ -300,9 +300,18 @@ corporate SSH configuration:
    mkdir -p ~/.ssh/sockets ~/.ssh/config.d && chmod 700 ~/.ssh/sockets
    ```
 
-**Note**: SSH uses "first match wins" — specific `Host` entries
-(corporate config) always take precedence over `Host *` defaults in
-`00-defaults.conf`. Your corporate settings will not be overridden.
+**Note**: SSH takes the FIRST value it sees for each keyword, and
+reads `config.d/*` in glob order. **Specificity does not break the
+tie — only order does.** A `Host corp.example.com` block in a file
+sorting after `00-defaults.conf` is silently ignored for anything the
+`Host *` block there already set. To override a default, put the file
+BEFORE `00-` in glob order (e.g. `0-corp.conf`); entries below the
+`Include` line in `~/.ssh/config` are read last and win nothing.
+Always confirm with the resolver, never by reading the files:
+
+```bash
+ssh -G corp.example.com | grep -E 'controlpersist|serveralive|identitiesonly'
+```
 
 ## 🧠 Neovim Claude Code Integration
 
@@ -1191,9 +1200,9 @@ brew upgrade --cask --greedy-latest --yes
 # Zinit updates (in zsh)
 zinit update --all
 
-# Bob self-update from dev branch (picks up upstream fixes before release)
+# Bob self-update from git master (upstream deleted its old dev branch)
 cargo install --git https://github.com/MordechaiHadad/bob \
-    --branch dev --locked --force
+    --branch master --locked --force
 
 # Bob nightly update (install is idempotent; use rewrites the proxy)
 bob install nightly && bob use nightly

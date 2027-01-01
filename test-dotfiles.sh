@@ -258,6 +258,42 @@ run_test "no tracked file under .ssh or .claude is ignored" \
     "[ \"\$( { yadm ls-files .ssh/ .claude/ 2>/dev/null || git ls-files .ssh/ .claude/ 2>/dev/null; } |
         while read -r f; do _ci \"\$f\" && echo x; done | wc -l | tr -d ' ')\" = 0 ]"
 
+# SSH precedence, asserted through the RESOLVER and never by reading the files.
+# `IdentitiesOnly no` in 10-github-1password.conf cannot defeat `Host *` in
+# 00-defaults.conf and never could: ssh takes the FIRST value it sees for each
+# keyword and reads config.d in glob order, so the MORE SPECIFIC block loses.
+# Specificity does not break the tie, only order does. That inert fix shipped
+# with a comment explaining why it worked and sat unnoticed for three months --
+# measured 2026-11-27, `ssh -G github.com` reported `identitiesonly yes` and
+# GitHub auth silently used an on-disk key instead of the agent. The exclusion
+# now lives in the file that SETS the keyword, as `Host * !github.com`.
+#
+# BOTH polarities, because the obvious over-broad fix passes the first case and
+# fails the third: wrapping the WHOLE `Host *` block in `!github.com` gets
+# `identitiesonly no` right while stripping github.com of ControlMaster,
+# Compression, ServerAlive* and SetEnv TERM -- verified, `compression` fell
+# back to the built-in `no`. A test that only checked identitiesonly would
+# have called that correct.
+if command -v ssh >/dev/null 2>&1 &&
+   [ -f .ssh/config.d/00-defaults.conf ] &&
+   [ -f .ssh/config.d/10-github-1password.conf ]; then
+    SSHP="$(mktemp -d)/glob.conf"
+    # Concatenating in glob order is exactly what `Include config.d/*` does.
+    cat .ssh/config.d/00-defaults.conf \
+        .ssh/config.d/10-github-1password.conf > "$SSHP"
+    SSHG="ssh -F '$SSHP' -G"
+    run_test "ssh resolver: github.com gets identitiesonly no (agent usable)" \
+        "$SSHG github.com 2>/dev/null | grep -qx 'identitiesonly no'"
+    run_test "ssh resolver: a non-github host keeps identitiesonly yes" \
+        "$SSHG example.com 2>/dev/null | grep -qx 'identitiesonly yes'"
+    run_test "ssh resolver: github.com still inherits the Host * defaults" \
+        "$SSHG github.com 2>/dev/null | grep -qx 'compression yes' &&
+         $SSHG github.com 2>/dev/null | grep -qx 'controlmaster auto'"
+    run_test "ssh resolver: github.com is routed at the 1Password agent" \
+        "$SSHG github.com 2>/dev/null | grep -q '^identityagent .*1password'"
+fi
+
+
 # Third-party formulae must be TRUSTED BEFORE `brew bundle`, or Homebrew
 # skips them and bundle reports success having installed nothing. Trust
 # lives in ~/.homebrew/trust.json, which is machine-local and untracked,
@@ -541,6 +577,49 @@ if [ -f "$HOME/Brewfile" ]; then
     fi
 fi
 
+# The repo's history was rewritten 2026-10-04 to remove employer-identifying
+# strings (a work email in author fields, internal host and product names).
+# Nothing else enforces that they stay out. The risk is an old copy coming
+# back: any clone, branch or stash made BEFORE the rewrite still carries the
+# old strings (the ones on the Mac mini and the work laptop included), and
+# pushing or merging one re-publishes what the rewrite removed.
+#
+# Scoped to tracked files, because that is what a push can publish. The token
+# list is deliberately literal rather than a broad pattern — "corp" or "vpn"
+# would fire on the SSH documentation in README.md, and a check that cries
+# wolf gets deleted. These are the exact spellings the rewrite replaced.
+#
+# A grep that finds nothing is indistinguishable from a grep that never ran,
+# so the control below asserts the scan actually reached the tree.
+# Each token is written with one letter in a character class, e.g. d[e]vvm.
+# The regex still matches the real string, but this FILE does not match the
+# regex — without that, the scan finds its own token list and the check fails
+# on a clean tree. Found the hard way: the first version failed immediately.
+EMPLOYER_TOKENS='d[e]vvm|d[e]vserver|f[a]cebook|W[o]rkplace post|@m[e]ta\.com|@w[a]lmart\.com'
+# File list must work in BOTH environments. `yadm ls-files` is empty on CI,
+# which has no yadm — the scan then reads nothing and the check passes for
+# the worst possible reason. CI caught exactly that: the main check went
+# green while the control went red. Fall back to `git ls-files` (CI checks
+# the repo out normally), then to find(1).
+if yadm ls-files >/dev/null 2>&1 && [ -n "$(yadm ls-files 2>/dev/null | head -1)" ]; then
+    EMPLOYER_FILES() { yadm ls-files -z 2>/dev/null; }
+elif git ls-files >/dev/null 2>&1 && [ -n "$(git ls-files 2>/dev/null | head -1)" ]; then
+    EMPLOYER_FILES() { git ls-files -z 2>/dev/null; }
+else
+    EMPLOYER_FILES() { find . -path ./.git -prune -o -type f -print0 2>/dev/null; }
+fi
+EMPLOYER_HITS=$(EMPLOYER_FILES \
+    | xargs -0 grep -lEi "$EMPLOYER_TOKENS" 2>/dev/null | tr '\n' ' ')
+run_test "no employer-identifying strings in tracked files" \
+    "[ -z \"$(echo "$EMPLOYER_HITS" | tr -d '[:space:]')\" ]"
+[ -n "$EMPLOYER_HITS" ] && echo -e "  ${YELLOW}found in: $EMPLOYER_HITS${NC}"
+# Positive control: the same pipeline with a token the repo certainly contains
+# must find something. If this fails the scan above proved nothing.
+EMPLOYER_CONTROL=$(EMPLOYER_FILES \
+    | xargs -0 grep -lE 'herdr' 2>/dev/null | head -1)
+run_test "…and that scan actually reached the tree" \
+    "[ -n '$EMPLOYER_CONTROL' ]"
+
 # yazi's preview backends fail SILENTLY: a missing one renders a blank pane
 # with no error anywhere. ueberzugpp taught this the expensive way — it was
 # hand-installed and never declared, so a rebuilt machine just quietly lost
@@ -572,9 +651,13 @@ fi
 if command -v ghostty >/dev/null 2>&1; then
     run_test "Ghostty config valid" "ghostty +validate-config"
     if [ -f "$HOME/.config/ghostty/config" ]; then
-        SCROLLBACK=$(sed -n 's/^scrollback-limit *=  *\([0-9]*\)/\1/p' "$HOME/.config/ghostty/config" 2>/dev/null)
+        # Ghostty 1.4 renamed scrollback-limit to scrollback-limit-bytes. The
+        # old name still works as a deprecated alias, but this config tracks
+        # current Ghostty, so require the new spelling: reverting to the old
+        # one reads as "missing" here and fails rather than passing quietly.
+        SCROLLBACK=$(sed -n 's/^scrollback-limit-bytes *=  *\([0-9]*\)/\1/p' "$HOME/.config/ghostty/config" 2>/dev/null | head -1)
         SCROLLBACK=${SCROLLBACK:-0}
-        run_test "Ghostty scrollback-limit >= 1000000" "[ \"$SCROLLBACK\" -ge 1000000 ]"
+        run_test "Ghostty scrollback-limit-bytes >= 1000000" "[ \"$SCROLLBACK\" -ge 1000000 ]"
     fi
 fi
 
@@ -1087,6 +1170,157 @@ if [ -f "$HOME/daily-maintenance-lib.sh" ] &&
         "[ \"\$(TIMEOUT_CMD=/nonexistent-timeout dm_launch_probe 2 /usr/bin/true)\" = skipped ]"
 elif [ -f "$HOME/daily-maintenance-lib.sh" ]; then
     echo -e "${YELLOW}  ↷ launch-probe tests skipped: no timeout/gtimeout on this machine${NC}"
+fi
+
+# Upgrade canaries added after a bat and a shellcheck upgrade both broke
+# things that only the pre-commit hook noticed (2026-12-25). A FAKE bat
+# drives dm_bat_cache_state through every verdict, including the one that
+# bit while writing it: themes/ holds a theme but syntaxes/ is EMPTY.
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    UC_TMP=$(mktemp -d)
+    mkdir -p "$UC_TMP/cfg/themes" "$UC_TMP/cfg/syntaxes" "$UC_TMP/cache"
+    cat > "$UC_TMP/bat" <<'UC_EOF'
+#!/usr/bin/env bash
+case "$1" in
+    --config-dir) echo "$UC_CFG" ;;
+    --cache-dir)  echo "$UC_CACHE" ;;
+    --version)    echo "bat 0.27.0 (fake)" ;;
+esac
+UC_EOF
+    chmod +x "$UC_TMP/bat"
+    UC_RUN="source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1; BAT_CMD='$UC_TMP/bat' UC_CFG='$UC_TMP/cfg' UC_CACHE='$UC_TMP/cache' dm_bat_cache_state"
+    run_test "bat cache: nothing custom needs no cache" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = nocustom ]"
+    touch "$UC_TMP/cfg/themes/Catppuccin Mocha.tmTheme"
+    run_test "bat cache: a theme with an EMPTY syntaxes/ still counts" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = 'stale none 0.27.0' ]"
+    printf 'bat_version: 0.26.1\n' > "$UC_TMP/cache/metadata.yaml"
+    run_test "bat cache: built by an older bat is stale, both versions named" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = 'stale 0.26.1 0.27.0' ]"
+    printf 'bat_version: 0.27.0\n' > "$UC_TMP/cache/metadata.yaml"
+    run_test "bat cache: built by this bat is ok" \
+        "[ \"\$(bash -c \"$UC_RUN\")\" = ok ]"
+    if command -v shellcheck >/dev/null 2>&1; then
+        mkdir -p "$UC_TMP/sc"
+        printf '#!/usr/bin/env bash\nset -o pipefail\nx=$(date)\nprintf "%%s" "$x" | grep -q 20 && echo y\n' > "$UC_TMP/sc/racy.sh"
+        printf '#!/usr/bin/env bash\necho ok\n' > "$UC_TMP/sc/clean.sh"
+        printf '#!/bin/zsh\nprint $undefined[1]\n' > "$UC_TMP/sc/z.zsh"
+        printf 'not a script $x\n' > "$UC_TMP/sc/notes.txt"
+        run_test "tracked shellcheck: flags exactly the failing bash script" \
+            "[ \"\$(cd '$UC_TMP/sc' && printf '%s\n' racy.sh clean.sh z.zsh notes.txt missing.sh | bash -c \"source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1; dm_shellcheck_tracked\")\" = racy.sh ]"
+    fi
+    run_test "Maintenance runs the ghostty, bat-cache and shellcheck canaries" \
+        "grep -q '+validate-config' '$HOME/daily-maintenance.sh' && grep -q 'dm_bat_cache_state' '$HOME/daily-maintenance.sh' && grep -q 'dm_shellcheck_tracked' '$HOME/daily-maintenance.sh'"
+    rm -rf "$UC_TMP"
+fi
+
+# Run-failure fixes (2026-12-25): every maintenance run had failed for
+# weeks on causes the log never named. Each helper runs under BOTH bashes
+# the script meets — /bin/bash 3.2 via the launchd shebang, Homebrew bash
+# via `mr` (the control script calls `bash` from PATH).
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    RF_TMP=$(mktemp -d)
+    RF_LIB="unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; source '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1;"
+    # Real lines from the Dec 24 and Dec 4 error logs.
+    cat > "$RF_TMP/brew.err" <<'RF_EOF'
+==> Fetching downloads for: wechat
+Error: Download failed on Cask 'wechat' with message: Download failed: https://dldir1.qq.com/x.dmg
+curl: (56) Recv failure: Connection reset by peer
+Error: wechat: Download failed for wechat.
+Error: wechat: Download failed for wechat.
+Error: foo-app: It seems there is already an App at '/Applications/Foo.app'.
+Error: An exception occurred within a child process:
+RF_EOF
+    mkdir -p "$RF_TMP/bob/nightly/bin" "$RF_TMP/bob/nightly-aaa1111/share/nvim" \
+             "$RF_TMP/bob/nightly-bbb2222/bin"
+    touch "$RF_TMP/bob/nightly-bbb2222/bin/nvim" "$RF_TMP/bob/nightly/bin/nvim"
+    chmod +x "$RF_TMP/bob/nightly-bbb2222/bin/nvim" "$RF_TMP/bob/nightly/bin/nvim"
+    # The subshell MUST drop git's repo variables first. This suite runs
+    # inside yadm's pre-commit hook, where git exports GIT_DIR (the yadm
+    # repo) and GIT_INDEX_FILE, and `git init <dir>` re-initialises
+    # $GIT_DIR instead of <dir>: the first version of this fixture flipped
+    # the yadm repo's core.bare to true (2026-12-25; the commit after it
+    # then failed as "bare", which is all that saved HEAD). Reproduced
+    # line by line on a decoy repo before this fix was trusted.
+    (
+        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+              GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
+        git init -q --bare "$RF_TMP/repo.git"
+        git -C "$RF_TMP" -c init.defaultBranch=master init -q work
+        git -C "$RF_TMP/work" -c user.name=t -c user.email=t@t -c commit.gpgsign=false \
+            commit -q --allow-empty -m x
+        git -C "$RF_TMP/work" push -q "$RF_TMP/repo.git" HEAD:refs/heads/master
+    ) >/dev/null 2>&1
+    for RF_BASH in /bin/bash /opt/homebrew/bin/bash; do
+        [ -x "$RF_BASH" ] || continue
+        RF_V=$("$RF_BASH" -c 'echo ${BASH_VERSINFO[0]}')
+        run_test "brew failures [bash $RF_V]: one line per package, download vs other" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_brew_failures '$RF_TMP/brew.err'\" | tr '\n' ';')\" = 'wechat download;foo-app other;' ]"
+        run_test "bob rollbacks [bash $RF_V]: flags only the dir without bin/nvim" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_bob_incomplete_rollbacks '$RF_TMP/bob'\")\" = '$RF_TMP/bob/nightly-aaa1111' ]"
+        run_test "git branch [bash $RF_V]: a live branch is ok with its sha" \
+            "$RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/repo.git' master\" | grep -qE '^ok [0-9a-f]{40}\$'"
+        run_test "git branch [bash $RF_V]: a deleted branch is missing, not unreachable" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/repo.git' dev\")\" = missing ]"
+        run_test "git branch [bash $RF_V]: no repo is unreachable" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_git_branch_state '$RF_TMP/nope.git' master\")\" = unreachable ]"
+        run_test "tee stderr [bash $RF_V]: keeps the exit code, copies only stderr" \
+            "[ \"\$($RF_BASH -c \"$RF_LIB dm_tee_stderr '$RF_TMP/t.err' bash -c 'echo OUT; echo ERR >&2; exit 3' 2>/dev/null; echo rc=\\\$?\")\" = \"\$(printf 'OUT\nrc=3')\" ] && [ \"\$(cat '$RF_TMP/t.err')\" = ERR ]"
+    done
+    # The bash re-exec guard, lifted from the script itself so the test
+    # follows the code: modern bash when it starts, /bin/bash when not.
+    if [ -x /opt/homebrew/bin/bash ]; then
+        { echo '#!/bin/bash'; sed -n '/^DM_MODERN_BASH=/,/^fi$/p' "$HOME/daily-maintenance.sh"
+          echo 'echo "${BASH_VERSINFO[0]} $*"'; } > "$RF_TMP/guard.sh"
+        printf '#!/bin/sh\nexit 1\n' > "$RF_TMP/brokenbash"
+        chmod +x "$RF_TMP/guard.sh" "$RF_TMP/brokenbash"
+        run_test "bash guard: the launchd shebang path re-execs into bash 5, args kept" \
+            "[ \"\$('$RF_TMP/guard.sh' --auto)\" = '5 --auto' ]"
+        run_test "bash guard: a missing brew bash falls back to /bin/bash" \
+            "[ \"\$(DM_MODERN_BASH=/nonexistent '$RF_TMP/guard.sh' --auto)\" = '3 --auto' ]"
+        run_test "bash guard: a brew bash that will not start falls back too" \
+            "[ \"\$(DM_MODERN_BASH='$RF_TMP/brokenbash' '$RF_TMP/guard.sh' --auto)\" = '3 --auto' ]"
+    fi
+    run_test "Maintenance tracks a live bob branch, never the deleted dev" \
+        "grep -q '^BOB_BRANCH=\"master\"' '$HOME/daily-maintenance.sh'"
+    run_test "Maintenance captures brew stderr on both upgrade steps" \
+        "[ \"\$(grep -cE 'run_command .*dm_tee_stderr .*brew upgrade' '$HOME/daily-maintenance.sh')\" -ge 3 ]"
+    rm -rf "$RF_TMP"
+fi
+
+# The orphan scan asks whether a program PATH exists. A job whose path is
+# fine and whose EVERY RUN fails is invisible to it — ai.openclaw.gateway
+# named /opt/homebrew/bin/node (present) and exited 1 with MODULE_NOT_FOUND
+# 288 times, appending a stack trace until its error log reached 1.5 GB,
+# unnoticed for three months on the machine a full disk had already taken
+# down once. Two detectors, opposite blind spots.
+#
+# The cases are the real shapes measured on this machine before the two
+# offenders were retired: 288/exit 1 and 300/exit 78:EX_CONFIG against
+# one-off failures at 1 and 2 runs.
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$HOME/daily-maintenance-lib.sh"
+    _mkprint() { printf '\tstate = spawn scheduled\n\truns = %s\n\tlast exit code = %s\n' "$1" "$2"; }
+    run_test "launchd loop: a job failing every run is a loop" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 288 1)\")\" = 'loop 288 1' ]"
+    # launchctl labels the code — 78:EX_CONFIG. A first version read the
+    # whole string as non-numeric and called synergy3's 300-run loop
+    # healthy, which is the exact case this check exists for.
+    run_test "launchd loop: a LABELLED exit code still counts" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 300 78:EX_CONFIG)\")\" = 'loop 300 78' ]"
+    # (neverexited) means STILL RUNNING. A first pass flagged any
+    # non-zero-looking value and reported eight healthy agents.
+    # HIGH run count on purpose. With runs=1 this passes even without the
+    # numeric guard, because the threshold alone rejects it — the test would
+    # then be green for the wrong reason, which a break test exposed:
+    # deleting the guard changed nothing.
+    run_test "launchd loop: a long-running job is not a loop" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 300 '(neverexited)')\")\" = ok ]"
+    run_test "launchd loop: a one-off failure is not a loop" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 1 1)\")\" = ok ]"
+    run_test "launchd loop: success at any run count is ok" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 300 0)\")\" = ok ]"
 fi
 
 # Two causes wear one symptom in the launchd scan, and they need OPPOSITE
@@ -1606,6 +1840,64 @@ CS_STUB
     run_test "statusline delegate: receives the same stdin JSON" \
         "printf '%s' '$CS_IN' | CLAUDE_STATUSLINE_IGNORE_CONFIG=1 STATUSLINE_DISPLAY_DELEGATE=\"jq -r .session_id\" '$HOME/.local/bin/claude-statusline' 2>/dev/null | grep -qx 'utcs-del'"
     rm -rf "$CS_TMP" /tmp/claude-statusline-name-utcs /tmp/claude-statusline-tabcheck-utcs /tmp/claude-tabname-w1-t9
+fi
+
+# orca-await: fixture tests against a FAKE orca CLI, so they run on CI with
+# no Orca installed. Each scenario gets its own fixture dir and state dir.
+# The waiter's contract: report NEW mail once, never re-report it, fail fast
+# on an unknown run / missing CLI / real refusal, retry only transient errors.
+if [ -x "$HOME/.local/bin/orca-await" ] && command -v python3 >/dev/null 2>&1; then
+    OA_TMP=$(mktemp -d)
+    cat > "$OA_TMP/orca" <<'OA_EOF'
+#!/usr/bin/env bash
+# Fake orca for orca-await tests; behaviour comes from files in $OA_FIX.
+case "$*" in
+    *run-show*)
+        case "$*" in
+            *"--id run_known"*) echo '{"ok":true,"result":{"runId":"run_known"}}' ;;
+            *) echo '{"ok":false,"error":{"code":"run_not_found"}}' ;;
+        esac ;;
+    *check*)
+        n=$(cat "$OA_FIX/calls" 2>/dev/null || echo 0)
+        echo $((n + 1)) > "$OA_FIX/calls"
+        if [ -f "$OA_FIX/transient_once" ] && [ "$n" = 0 ]; then
+            echo '{"ok":false,"error":{"code":"runtime_unavailable"}}'; exit 1
+        fi
+        cat "$OA_FIX/check.json" ;;
+esac
+OA_EOF
+    chmod +x "$OA_TMP/orca"
+    OA_MAIL='{"ok":true,"result":{"messages":[{"id":"msg_fix1","type":"worker_done","from":"structworker_x","subject":"Fixture report","body":"fixture body text","payload":{"taskId":"task_x","dispatchId":"ctx_x","outcome":"succeeded"}}]}}'
+    for s in mail transient refused; do mkdir -p "$OA_TMP/$s"; done
+    printf '%s' "$OA_MAIL" > "$OA_TMP/mail/check.json"
+    printf '%s' "$OA_MAIL" > "$OA_TMP/transient/check.json"
+    touch "$OA_TMP/transient/transient_once"
+    printf '%s' '{"ok":false,"error":{"code":"stable_pane_required"}}' > "$OA_TMP/refused/check.json"
+    oa_run() { # <fixture> <run_id> <timeout>
+        echo "ORCA_CLI_COMMAND='$OA_TMP/orca' OA_FIX='$OA_TMP/$1' XDG_STATE_HOME='$OA_TMP/state-$1' ORCA_AWAIT_POLL=1 ORCA_AWAIT_RETRY=0 '$HOME/.local/bin/orca-await' $2 $3"
+    }
+    run_test "orca-await reports new worker mail" \
+        "out=\$($(oa_run mail run_known 5s)); rc=\$?; [ \$rc -eq 0 ] && printf '%s' \"\$out\" | grep -q 'subject: Fixture report' && printf '%s' \"\$out\" | grep -q 'fixture body text' && printf '%s' \"\$out\" | grep -q 'outcome: succeeded'"
+    run_test "orca-await never re-reports mail it already printed" \
+        "out=\$($(oa_run mail run_known 2s)); rc=\$?; [ \$rc -eq 2 ] && ! printf '%s' \"\$out\" | grep -q 'Fixture report'"
+    run_test "orca-await fails fast on an unknown run" \
+        "out=\$($(oa_run mail run_unknown 10m) 2>&1); rc=\$?; [ \$rc -eq 1 ] && printf '%s' \"\$out\" | grep -q run_not_found"
+    run_test "orca-await retries a transient runtime_unavailable" \
+        "out=\$($(oa_run transient run_known 5s)); rc=\$?; [ \$rc -eq 0 ] && printf '%s' \"\$out\" | grep -q 'Fixture report' && [ \"\$(cat '$OA_TMP/transient/calls')\" -ge 2 ]"
+    run_test "orca-await stops on a non-transient refusal" \
+        "out=\$($(oa_run refused run_known 10m) 2>&1); rc=\$?; [ \$rc -eq 1 ] && printf '%s' \"\$out\" | grep -q stable_pane_required"
+    run_test "orca-await fails when the Orca CLI is missing" \
+        "ORCA_CLI_COMMAND=/nonexistent/orca '$HOME/.local/bin/orca-await' run_known 1m; [ \$? -eq 1 ]"
+    run_test "orca-await rejects a malformed timeout" \
+        "ORCA_CLI_COMMAND='$OA_TMP/orca' '$HOME/.local/bin/orca-await' run_known 5x; [ \$? -eq 1 ]"
+    # Upstream canary (docs/upgrade-watch.md note 11): the real CLI must still
+    # offer the flags the waiter is built on. Skipped where Orca is absent.
+    if [ "$(uname -s)" = Darwin ] && command -v orca >/dev/null 2>&1; then
+        run_test "Orca CLI still has check --peek --wait and run-show --id" \
+            "orca orchestration check --help 2>&1 | grep -q -- '--peek' && orca orchestration check --help 2>&1 | grep -q -- '--wait' && orca orchestration run-show --help 2>&1 | grep -q -- '--id'"
+    fi
+    unset -f oa_run
+    rm -rf "$OA_TMP"
 fi
 
 # gitleaks pre-commit engine: same invocation the yadm hook uses, against

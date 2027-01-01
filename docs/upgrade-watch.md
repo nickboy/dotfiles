@@ -15,9 +15,13 @@ maintenance.
 | `~/.config/zellij/*` | Zellij | (5) | `zellij setup --check` |
 | `lazygit config.yml` | lazygit | (6) | none needed |
 | `~/.local/bin/env` (uv artifact) | uv | (7) | suite `env` check |
-| bob data dir (PATH + maintenance) | bob (git dev) | (8) | suite nvim boot |
+| bob data dir (PATH + maintenance) | bob (git master) | (8) | suite nvim boot |
 | `~/.claude/projects/*.jsonl` | Claude Code | (9) | suite fixture test |
 | claude-code cask BINARY | Homebrew cask | (10) | maintenance launch probe |
+| `~/.local/bin/orca-await` | Orca CLI | (11) | suite flag canary |
+| `~/.config/ghostty/config` | Ghostty | (12) | `+validate-config` |
+| bat custom-theme cache | bat | (13) | maintenance check + rebuild |
+| tracked shell scripts | shellcheck | (14) | maintenance shellcheck pass |
 
 ## Notes
 
@@ -179,6 +183,16 @@ maintenance.
    advancing — until neo-tree called an API the frozen nvim lacked.
    PATH and the maintenance proxy-chmod now target the new dir (old
    kept as fallback). The suite's headless nvim boot is the canary.
+   **It wedged again, 2026-12-01 → 12-25**, the same shape by another
+   route: a run killed mid `rm -rf` left a rollback `nightly-<hash>`
+   holding only `share/`, and bob failed every command on it, `bob ls`
+   included. The cleanup only ran after a SUCCESSFUL install, so it could
+   never clear itself; maintenance now removes rollback dirs without
+   `bin/nvim` BEFORE installing, and logs bob's own error line. In the
+   same window upstream deleted `dev` (v4.3.0 shipped the proxy fix), so
+   the self-update read "could not reach" while GitHub answered fine:
+   bootstrap, maintenance and both READMEs now track `master`, and a
+   missing branch fails loudly.
 9. **Claude Code transcripts** — `claude-copy-last` (alias `ccl`,
    tmux `prefix+O`) reads the session transcript JSONL under
    `~/.claude/projects/<slug>/`, filtering on `.type == "assistant"`
@@ -272,9 +286,37 @@ maintenance.
     and not evidence of where it stopped, and `timeout 25 command claude`
     never runs anything because `command` is a shell builtin.
 
-   It also reads `herdr pane get <id>` →
-   `.result.pane.agent_session.value` to select the transcript
-   belonging to the pane you pressed in. Renaming that field only
-   degrades to the old newest-file guess, which is wrong whenever two
-   agents share a directory — silently pasting the other pane's
-   reply. The suite asserts session-id selection beats mtime.
+11. **Orca CLI** — `orca-await` lets a Claude Code session in herdr
+    coordinate Orca workers, because Orca's wake only reaches its own
+    panes. It is built on three behaviours measured on Orca 1.4.322:
+    `orchestration check --peek --wait` works outside Orca, a CONSUMING
+    `check` is refused there with `stable_pane_required`, and
+    `run-show --id` reports `run_not_found` for an unknown run (which
+    `check` itself silently accepts). The suite asserts the flags still
+    exist where Orca is installed; the fixture tests pin the waiter's own
+    contract against a fake CLI. If Orca adds a real external-coordinator
+    wake, retire the script rather than patch it — the skill
+    `~/.claude/skills/orca-await/SKILL.md` says when it applies.
+
+12. **Ghostty** — updates itself through Sparkle, outside brew, and 1.4
+    renamed config keys (#132). Daily maintenance runs
+    `ghostty +validate-config` (exit 1 on an unknown key) through the CLI
+    inside the app bundle, since launchd's PATH may not include it.
+
+13. **bat** — custom themes (Catppuccin Mocha) are read only from a binary
+    cache, and a cache built by another bat version is rejected, not
+    migrated: `cat` (aliased to bat) prints `[bat error] … not compatible`
+    and the theme falls back. Found after 0.26.1 → 0.27.0, by the
+    pre-commit suite, not by maintenance. Maintenance now compares
+    `metadata.yaml`'s `bat_version` with `bat --version` and runs
+    `bat cache --build` itself when they differ — the rebuild is the whole
+    fix. Checking for custom files uses `find`, because `ls themes/*
+    syntaxes/*` exits 1 when `syntaxes/` is empty and read as "nothing
+    custom" on the machine this was written for.
+
+14. **shellcheck** — upgrades add rules, so an unchanged script can go red:
+    0.12.0's SC2337 (`printf | grep -q` under `pipefail`) failed
+    `herdr-sync` and surfaced only inside an unrelated commit. Maintenance
+    now runs the suite's tracked-script pass (same shebang rule, same
+    `-S warning`) after the upgrades, so a new rule is reported the day it
+    lands.

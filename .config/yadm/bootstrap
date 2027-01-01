@@ -193,25 +193,26 @@ else
     echo "     Run 'cargo install --locked pay-respects' manually (powers the fk alias)"
 fi
 
-# Install bob (Neovim version manager) from git dev branch.
-# We intentionally track upstream dev instead of Homebrew or crates.io:
-# the dev branch contains the nvim proxy permission fix (issue #241) that
-# hasn't shipped in any tagged release yet. The daily maintenance script
-# keeps bob in sync with dev via SHA-cached cargo rebuilds.
+# Install bob (Neovim version manager) from git master.
+# This tracked upstream `dev` while the nvim proxy permission fix (issue
+# #241) lived only there. v4.3.0 shipped it and upstream deleted `dev`,
+# which made this install fail outright on a fresh machine. Keep the
+# branch in step with BOB_BRANCH in daily-maintenance.sh, which keeps bob
+# current via SHA-cached cargo rebuilds (cache named per branch).
 if command -v cargo &> /dev/null; then
     if [ ! -x "$HOME/.cargo/bin/bob" ]; then
-        echo "🤖 Installing bob from MordechaiHadad/bob dev branch..."
+        echo "🤖 Installing bob from MordechaiHadad/bob master..."
         cargo install --git https://github.com/MordechaiHadad/bob \
-            --branch dev --locked \
+            --branch master --locked \
             || echo "  ⚠️  Failed to install bob"
         # Seed the SHA cache so the first maintenance run is a no-op.
         # Test the binary path directly — `command -v bob` can miss a
         # just-installed binary if this shell's PATH was captured earlier.
         if [ -x "$HOME/.cargo/bin/bob" ]; then
             mkdir -p "$HOME/.cache/dotfiles"
-            git ls-remote https://github.com/MordechaiHadad/bob.git refs/heads/dev \
-                2>/dev/null | awk '{print $1}' > "$HOME/.cache/dotfiles/bob-dev-sha" \
-                || rm -f "$HOME/.cache/dotfiles/bob-dev-sha"
+            git ls-remote https://github.com/MordechaiHadad/bob.git refs/heads/master \
+                2>/dev/null | awk '{print $1}' > "$HOME/.cache/dotfiles/bob-master-sha" \
+                || rm -f "$HOME/.cache/dotfiles/bob-master-sha"
         fi
     else
         echo "🤖 bob already installed at ~/.cargo/bin/bob"

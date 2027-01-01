@@ -1019,6 +1019,7 @@ if [ -x /usr/libexec/PlistBuddy ]; then
 
     orphan_count=0
     stale_count=0
+    loop_count=0
     orphan_names=""
     for scan_dir in $LAUNCHD_SCAN_DIRS; do
         [ -d "$scan_dir" ] || continue
@@ -1085,6 +1086,51 @@ if [ -x /usr/libexec/PlistBuddy ]; then
         done
     done
 
+    # SECOND QUESTION, and the orphan scan above cannot answer it: does the
+    # job ever SUCCEED? That scan checks the program PATH. A job whose path
+    # is fine and whose every run fails is invisible to it — proven by
+    # ai.openclaw.gateway, which named /opt/homebrew/bin/node (present) and
+    # exited 1 with MODULE_NOT_FOUND 288 times, appending a stack trace
+    # each time until its error log reached 1.5 GB. Three months unnoticed,
+    # on the machine a full disk had already taken down once.
+    #
+    # Reports the LOG SIZE too, because that is the damage: the loop itself
+    # costs a respawn, the log costs the disk.
+    # Scoped to $LAUNCHD_SCAN_DIRS, exactly like the orphan scan above. It used
+    # to hardcode $HOME/Library/LaunchAgents, which let this half of the section
+    # read the LIVE machine while the suite pointed the other half at a fixture.
+    # That is invisible on a CI runner (no LaunchAgents at all) and shows up only
+    # on a real machine the day some app starts failing — here, a Setapp updater
+    # installed 2026-11-25 turned the "a clean directory reports none" case red.
+    for scan_dir in $LAUNCHD_SCAN_DIRS; do
+        [ -d "$scan_dir" ] || continue
+        for plist in "$scan_dir"/*.plist; do
+            [ -f "$plist" ] || continue
+            label=$(basename "$plist" .plist)
+            verdict=$(dm_launchd_loop_check "$label") || continue
+            case "$verdict" in
+                loop\ *)
+                    # shellcheck disable=SC2086  # splitting "loop <runs> <exit>" is the point
+                    set -- $verdict
+                    echo "  ⚠️  $label — FAILS EVERY RUN (${3}), $2 attempts"
+                    for logkey in StandardErrorPath StandardOutPath; do
+                        logpath=$(/usr/libexec/PlistBuddy -c "Print :$logkey" "$plist" 2>/dev/null)
+                        [ -n "$logpath" ] && [ -f "$logpath" ] || continue
+                        logmb=$(( $(stat -f %z "$logpath" 2>/dev/null || echo 0) / 1048576 ))
+                        [ "$logmb" -ge 50 ] && echo "      → $logpath is ${logmb} MB"
+                    done
+                    loop_count=$((loop_count + 1)) ;;
+            esac
+        done
+    done
+    if [ "$loop_count" -gt 0 ]; then
+        echo ""
+        echo "  A job that fails every run is not an orphan: the program exists,"
+        echo "  so repointing it is wrong. Either fix what it runs or retire it —"
+        echo "  launchctl bootout gui/\$(id -u)/<label>, then move the plist out"
+        echo "  of ~/Library/LaunchAgents (a subdirectory is not scanned, so that"
+        echo "  stays reversible)."
+    fi
     if [ "$stale_count" -gt 0 ]; then
         echo ""
         echo "  Repointing one: plutil -replace ProgramArguments.0 -string <new path>"
@@ -1093,8 +1139,11 @@ if [ -x /usr/libexec/PlistBuddy ]; then
         echo "  breaks it again the same way."
     fi
     if [ "$orphan_count" -eq 0 ]; then
-        [ "$stale_count" -eq 0 ] && \
-            echo "  None — every plist points at a program that exists."
+        # Only claim "None" when NOTHING was reported. A summary line that
+        # contradicts the warnings above it reads as an all-clear, which is
+        # the failure this whole section keeps being corrected for.
+        [ "$stale_count" -eq 0 ] && [ "$loop_count" -eq 0 ] && \
+            echo "  None — every program exists, and every job has succeeded once."
     else
         echo ""
         echo "  Removing one: launchctl bootout gui/\$(id -u)/<label>, then delete"

@@ -80,24 +80,45 @@ Check with `which -a <cmd>` before assuming which copy runs.
    machine's own `~/.gitconfig` instead — see
    `docs/work-machine-checklist.md`.
 
-   Personal machines. **⚠️ The GitHub auth half of this is NOT in force on
-   the Mac mini, measured 2026-08-21**: `ssh -T git@github.com -v` reports
-   `Server accepts key: ~/.ssh/id_ed25519` — an ON-DISK private key, not
-   an agent key. Cause and fix are a separate change; do not read what
-   follows as a description of the current machine. GitHub auth is
-   INTENDED to go over **SSH through the
+   Personal machines. GitHub auth goes over **SSH through the
    1Password agent** — the key lives in 1Password with no private key
    on disk, routed by `~/.ssh/config.d/10-github-1password.conf`, so
    remotes must use `git@github.com:` and not `https://`. The same
    key signs commits (`op-ssh-sign`, configured in the untracked
    `~/.gitconfig`; public keys in tracked `~/.ssh/allowed_signers`).
 
+   The 2026-08-21 note that this was "NOT in force on the Mac mini"
+   is resolved and its finding is now stale in BOTH directions,
+   measured 2026-11-27. The cause was ssh include order (see the
+   gotcha below), fixed in `00-defaults.conf`; `ssh -G github.com`
+   now reports `identitiesonly no` and the agent key is offered and
+   accepted. And the on-disk `~/.ssh/id_ed25519` that note recorded
+   as working no longer authenticates at all — offered as the SOLE
+   key it returns `Permission denied (publickey)`. So do not treat
+   it as a fallback. What remains is that the agent must be able to
+   SIGN: unattended it answers `agent refused operation`, which
+   needs 1Password unlocked and the key approved on that machine.
+
+   The COMMIT-signing half is not in force either, same date:
+   `commit.gpgsign` resolves to unset and `~/.gitconfig` carries no
+   `gpg.*` or `user.signingkey` at all, so dotfile commits here are
+   unsigned. Paired with "CI does not verify signatures" above, that
+   means nothing in the pipeline would notice.
+
    Two gotchas. A 1Password key must be added to GitHub as an
    **authentication** key, not only a signing key; GitHub keeps those
    lists separate, and a signing-only key still fails `git push`.
-   And `00-defaults.conf` sets `IdentitiesOnly yes` globally, which
-   makes ssh ignore agent keys, so any host using 1Password needs
-   `IdentitiesOnly no`.
+   And `IdentitiesOnly yes` makes ssh ignore agent keys — but you
+   cannot fix that by writing `IdentitiesOnly no` in a later file.
+   ssh takes the FIRST value it sees for each keyword and reads
+   `config.d` in glob order, so `00-defaults.conf` wins and the more
+   specific block loses; that inert "fix" shipped and sat unnoticed
+   for three months. The exclusion has to live in the file that SETS
+   the keyword: `00-defaults.conf` now uses `Host * !github.com`.
+   Negate on that keyword alone — wrapping the whole `Host *` block
+   in `!github.com` also strips github.com of `ControlMaster`,
+   `Compression`, `ServerAlive*` and `SetEnv TERM`. Verified both
+   ways with `ssh -G`, never by reading the files.
 
    Git Credential Manager was removed 2026-08. HTTPS remotes fail with
    "Invalid username or token" (the `osxkeychain`-cached credential is

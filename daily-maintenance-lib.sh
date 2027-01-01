@@ -420,3 +420,48 @@ dm_brew_failures() {   # $1 = captured brew stderr
     sed -nE 's/^Error: ([[:alnum:]@._+-]+): (.*)$/\1 \2/p' "$1" 2>/dev/null \
         | awk '!seen[$1]++ { print $1, ($2 == "Download" && $3 == "failed") ? "download" : "other" }'
 }
+
+# Detect a launchd job that FAILS EVERY TIME, which the orphan scan cannot
+# see. That scan asks whether the program PATH exists; this asks whether the
+# job ever succeeds. The two miss opposite things, and the gap was paid for:
+# ai.openclaw.gateway named /opt/homebrew/bin/node — which exists — while
+# node exited 1 with MODULE_NOT_FOUND on every launch, 288 times, appending
+# a stack trace each time until the error log reached 1.5 GB. Three months,
+# invisible, on a machine that had already been taken down once by a full
+# disk.
+#
+# Prints "loop <runs> <exit>" when the job is looping, else "ok".
+#
+# `(neverexited)` means STILL RUNNING and is the healthy case — a first
+# pass that flagged any non-zero-looking value reported eight healthy
+# agents, so the numeric test is load-bearing rather than tidiness.
+#
+# A single failure is not a loop: measured on this machine, the two real
+# loops sat at 288 and 300 runs while one-off failures sat at 1 and 2, so
+# the threshold has wide air on both sides (n=2 loops, n=2 one-offs).
+DM_LAUNCHD_LOOP_MIN_RUNS=${DM_LAUNCHD_LOOP_MIN_RUNS:-5}
+
+dm_launchd_loop_check() {   # $1 = label; optional $2 = `launchctl print` text
+    local label="$1" info="${2-}" ec rn
+    if [ -z "$info" ]; then
+        info=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null) || return 1
+    fi
+    [ -n "$info" ] || return 1
+    ec=$(printf '%s\n' "$info" | awk -F'= ' '/last exit code/{print $2; exit}' | tr -d ' ')
+    rn=$(printf '%s\n' "$info" | awk -F'= ' '/^[[:space:]]*runs/{print $2; exit}' | tr -d ' ')
+    # Only a NUMERIC non-zero exit counts. "(neverexited)" is a running job.
+    # The code may carry a LABEL — launchctl prints 78:EX_CONFIG — so take
+    # the leading number before testing. A first version rejected the whole
+    # string as non-numeric and called synergy3's 300-run EX_CONFIG loop
+    # healthy, which is the case this function exists to catch.
+    ec=${ec%%:*}
+    case "$ec" in
+        ''|0|*[!0-9]*) echo ok; return 0 ;;
+    esac
+    case "$rn" in ''|*[!0-9]*) echo ok; return 0 ;; esac
+    if [ "$rn" -ge "$DM_LAUNCHD_LOOP_MIN_RUNS" ]; then
+        echo "loop $rn $ec"
+    else
+        echo ok
+    fi
+}

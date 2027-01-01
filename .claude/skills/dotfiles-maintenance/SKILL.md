@@ -15,14 +15,18 @@ user-invocable: true
 
 Runs automatically at 9:00 AM via launchd (with catch-up if laptop was off):
 
+0. Record installed versions in `~/.local/state/dotfiles/versions/<date>/`
+   (brew, mise, lazy-lock, yazi, nvim nightly commit), kept 30 days. Look
+   here first when something worked yesterday
 1. `brew upgrade --yes` — Homebrew formula updates
 2. `brew upgrade --cask --greedy-latest --yes` — Cask updates (`--yes`
    avoids Homebrew 6's confirmation prompt; also covers version-less casks;
    stale `*.upgrading` staging dirs are auto-cleaned first so a prior failed
    upgrade can't block the run)
-3. `zinit update --all --quiet` — Zinit plugin updates
+3. `zinit update --all --quiet` — Zinit plugin updates, output in the log
 4. Oh-My-Zsh updates
-5. `bob update` — Neovim version manager updates
+5. Bob self-update from git master, then `bob install nightly` and
+   `bob use nightly`
 6. `nvim --headless '+Lazy! sync' +qa` — LazyVim plugin sync
 7. `nvim --headless '+TSUpdate' +qa` — Treesitter parser updates
 8. `brew cleanup --prune=all` — Cleanup old versions and cache
@@ -118,7 +122,7 @@ fi
 brew upgrade --yes                         # Homebrew formulas
 brew upgrade --cask --greedy-latest --yes  # Cask apps
 zinit update --all                        # Zinit plugins
-bob update                                # Neovim versions
+bob install nightly && bob use nightly    # Neovim nightly
 nvim --headless '+Lazy! sync' +qa         # LazyVim plugins
 nvim --headless '+TSUpdate' +qa           # Treesitter parsers
 mise upgrade                              # Mise-managed tool versions

@@ -4,13 +4,19 @@
 
 自動化每日系統維護任務，包括：
 
+- 版本紀錄：升級前先把目前安裝的版本寫到
+  `~/.local/state/dotfiles/versions/<日期>/`（`brew list --versions`、
+  `mise ls`、`lazy-lock.json`、yazi lockfile、Neovim nightly commit）。
+  不納入版控，保留 30 天（`DM_VERSIONS_KEEP_DAYS`），失敗也不會中斷維護
 - Homebrew formula 更新（`brew upgrade`）
 - Homebrew cask 更新 — `brew upgrade --cask --greedy-latest --yes`:
   非互動式,並涵蓋無版本號的 cask。失敗時會列出每個套件和原因；
-  下載失敗（網路問題）會在一分鐘後重試一次，只重試仍待更新的套件
+  下載失敗（網路問題）會在一分鐘後重試一次，只重試仍待更新的套件；
+  第二次仍失敗才算失敗
 - 有 Homebrew bash 5 時用它執行，否則退回 macOS 的 `/bin/bash` 3.2，
   讓早上 9 點的排程和 `mr` 跑的是同一個版本
-- Zinit 外掛更新（`zinit update --all --quiet`）
+- Zinit 外掛更新（`zinit update --all --quiet`），輸出會寫進日誌。有外掛
+  回報失敗時這一步就算失敗，即使 zinit 本身回傳 0
 - Oh-My-Zsh 更新
 - Bob 自我更新：從 git master 分支重建（SHA 快取，僅在上游推進時才重新
   編譯；分支被刪除時會明確報錯，不再誤報成「連不上」）
@@ -20,6 +26,9 @@
 - LazyVim 外掛更新（`nvim --headless '+Lazy! sync' +qa`）
 - Treesitter parser 更新（`nvim --headless '+TSUpdate' +qa`）
 - Homebrew 清理（`brew cleanup --prune=all`）— 移除舊版本並清除快取
+- launchd 重複失敗檢查 — 某個工作啟動 5 次以上且最後一次失敗時提出警告。
+  launchd 只保留這兩個數字，所以警告也只說到這裡，處理前先看該工作自己的
+  日誌。Setapp 更新程式沒有更新時會以 1 結束，只有它的日誌也這麼寫時才略過
 
 ## 功能特色
 

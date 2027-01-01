@@ -1,7 +1,7 @@
-# herdr（試驗中）
+# herdr
 
-[herdr](https://herdr.dev/) 是感知 AI agent 狀態的多工器，目前進行
-兩週試驗——只承載 Claude Code session，tmux 仍是主力。自
+[herdr](https://herdr.dev/) 是感知 AI agent 狀態的多工器。2026 年 8 月以兩週
+試驗開始，現在是這裡日常使用的多工器；tmux 保留設定，作為備援。自
 2026-08-05 起由 herdr **自家 updater** 管理（**非** Homebrew——
 上游對 brew 安裝停用 `herdr update`，且只有自家 updater 支援
 live handoff）：升級用 `herdr update --handoff`，替換本機 server

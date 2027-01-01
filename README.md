@@ -105,7 +105,7 @@ Focused guides live in `docs/`:
   and how to fix them
 - [docs/claude-tooling.md](docs/claude-tooling.md) — the Claude Code
   tools: `ccl`, settings sync, `hbox`, pull hooks, statusline switches
-- [docs/herdr.md](docs/herdr.md) — herdr trial notes, plugin install,
+- [docs/herdr.md](docs/herdr.md) — herdr notes, plugin install,
   known limits
 - [docs/herdr-setup.md](docs/herdr-setup.md) — dual-machine herdr setup
   (Mac + remote Linux)
@@ -671,10 +671,11 @@ zjd             # zellij delete-session
     └── catppuccin-mocha.kdl      # Catppuccin Mocha theme
 ```
 
-## 🤖 herdr (trial)
+## 🤖 herdr
 
-[herdr](https://herdr.dev/) is an AI-agent-aware multiplexer under a
-two-week trial for Claude Code sessions only — tmux stays primary.
+[herdr](https://herdr.dev/) is an AI-agent-aware multiplexer, in daily
+use here since a trial in August 2026; tmux stays configured as the
+fallback.
 Config lives in `~/.config/herdr/config.toml` (ctrl+a prefix,
 tmux-mirrored keys, Catppuccin); plugins are machine-local and
 SHA-pinned.
@@ -699,7 +700,7 @@ One more rule for clipboard copies: **only one client may be attached**.
 herdr delivers a copy to the foreground client alone, so a forgotten
 `herdr` left running on the server host silently swallows every copy.
 
-Trial notes, plugin install commands, and known limits:
+Notes, plugin install commands, and known limits:
 [docs/herdr.md](docs/herdr.md). Full dual-machine setup (work laptop /
 remote Linux server): [docs/herdr-setup.md](docs/herdr-setup.md).
 
@@ -1175,13 +1176,13 @@ mise ls
 
 # Install a specific version
 mise use node@22
-mise use python@3.13
+mise use python@3.14
 
 # Per-project config (create .mise.toml in project root)
 mise use node@18    # creates/updates .mise.toml
 
 # Global config
-mise use -g node@lts python@3.13
+mise use -g node@lts python@3.14
 
 # Reads existing version files (.nvmrc, .python-version, etc.)
 ```

@@ -2,8 +2,9 @@
 
 Dual-machine herdr architecture for Claude Code sessions. Written for
 setting up a new work laptop (Mac) and a remote Linux work server.
-Facts marked **verified** were tested live on this setup (herdr 0.7.5);
-items marked **⚠ verify** need a one-minute check on setup day.
+Facts marked **verified** were tested live on this setup, on herdr 0.7.5
+unless the text gives another date or version; this Mac has since moved to
+the 0.9 series. Items marked **⚠ verify** need a one-minute check on setup day.
 
 ## Architecture
 
@@ -172,13 +173,23 @@ herdr plugin install --yes iurysza/termscope \
   --ref cbc6da8103c263343b7082e27e804cc91312f944
 herdr plugin install --yes NathanFlurry/herdr-plugin-jj-workspace \
   --ref a9f1d3bcdaa2354e336a5173da85cbe4970c0f2e
+herdr plugin install --yes persiyanov/herdr-reviewr \
+  --ref 42ccaaa72176937181c82a91484f97466fb5ed59
+herdr plugin install --yes iurysza/herdr-tab-smart-rename \
+  --ref a580a9ef248357ea9d85cf0f2131acb2e3fae240
 herdr plugin list
 ```
 
+Nothing installs these for you: `yadm bootstrap` and daily maintenance do
+not touch herdr plugins, while the key bindings for them ARE tracked. On a
+machine where this block was never run, the bound keys silently do
+nothing. Check with `herdr plugin list` (six entries).
+
 Version-control boundaries (**verified**):
 
-- `plugins/github/` = build artifacts (bun node_modules, cargo
-  target) — in `.yadmignore`, reinstall with the lines above
+- `plugins/github-installations/` = build artifacts (bun node_modules,
+  cargo target) — untracked, reinstall with the lines above. Older herdr
+  used `plugins/github/`
 - `plugins/config/` = plugin settings — yadm-tracked
 - Supply-chain hardening option: fork each repo and install
   `nickboy/<repo> --ref <SHA>` (identical behavior); worth reviewing
@@ -189,9 +200,9 @@ Keybindings live in the main config (already set): `ctrl+hjkl`
 navigation, `prefix+f` / `prefix+shift+f` sessionizer,
 `prefix+u` / `prefix+shift+u` termscope (prefix-based on purpose —
 bare `ctrl+e/a` would steal readline keys), `prefix+shift+j` /
-`prefix+alt+j` jj workspaces. The jj **remove** action stays unbound:
-it runs `jj workspace forget` + `rm -rf` (untracked files gone) —
-action menu only.
+`prefix+alt+j` jj workspaces, `prefix+e` reviewr. The jj **remove**
+action stays unbound: it runs `jj workspace forget` + `rm -rf`
+(untracked files gone) — action menu only.
 
 Sessionizer roots are machine-specific
 (`~/.config/herdr/plugins/config/sessionizer/config.toml`, tracked):
@@ -460,13 +471,16 @@ hbox() {
 - Fallback from anywhere: `ssh <host>` then plain `herdr` — same
   binary, same version, always attaches.
 
-## Upgrades (Mac automatic, remote self-syncs)
+## Upgrades (Mac self-updates, remote self-syncs)
 
-The formula is unpinned by owner decision: the Mac side is upgraded
-by the daily maintenance run, which detects a bump landing on a live
-server and sends a notification (restart when convenient — since 0.9.0 a
-compatible mismatch no longer refuses attach, so this is a nudge rather
-than an outage).
+herdr upgrades itself on the Mac (`herdr update --handoff`, or
+`herdr-sync` for both ends); it is not a Homebrew package here, so
+`brew upgrade` never moves it. An interactive maintenance run updates it
+too when that machine's untracked `~/.daily-maintenance.local` calls
+`herdr-sync`. The shared script only asks the running server whether it is
+older than the binary and sends a notification (restart when convenient —
+since 0.9.0 a compatible mismatch no longer refuses attach, so this is a
+nudge rather than an outage).
 
 The REMOTE side follows AUTOMATICALLY (source-verified): every
 `herdr --remote <host>` attach checks the remote binary's version
@@ -481,18 +495,16 @@ replacement:
   panes keep running (experimental; in-flight API requests and
   subscription streams may still drop and need a retry)
 
-So the whole flow is: Mac auto-upgrades daily; next remote attach
+So the whole flow is: update herdr on the Mac; the next remote attach
 syncs the box. Always attach with `--handoff` (the hbox wrapper
 below bakes it in).
 
 Mac upgrades (self-updater managed since 2026-08-05): run
 `herdr update --handoff` when the in-app version check nags — live
 handoff replaces the local server WITHOUT killing panes (in-flight
-API requests may need a retry). Daily maintenance no longer touches
-herdr at all (it left the Brewfile); its strand-detection guard stays
-as a harmless no-op. Never run `herdr --remote` OR `herdr update`
-from non-interactive automation: replacing a running server requires
-an interactive confirmation and errors otherwise.
+API requests may need a retry). Never run `herdr --remote` OR
+`herdr update` from non-interactive automation: replacing a running
+server requires an interactive confirmation and errors otherwise.
 
 Manual fallback (or first install):
 
@@ -548,8 +560,9 @@ first.
 
 ## Rollback
 
-`brew unpin herdr && brew uninstall herdr` (Mac), remove the Linux
-binary, `herdr integration uninstall claude` on both ends (**⚠
-verify** it removes only its own hook entries), revert the trial
-branch. tmux was never touched; Zellij retires only if herdr
-graduates.
+herdr is not a Homebrew package here, so there is nothing to `brew
+uninstall`. On both ends: run `herdr integration uninstall claude` (**⚠
+verify** it removes only its own hook entries), stop the server, then
+delete the binary that `command -v herdr` prints. The tracked config and
+docs go in a normal revert PR. tmux stays configured throughout, so it is
+the fallback.

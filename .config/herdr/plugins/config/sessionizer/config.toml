@@ -1,4 +1,4 @@
-# Sessionizer (herdr plugin) — sesh successor for the herdr trial.
+# Sessionizer (herdr plugin) — sesh successor inside herdr.
 # Pickers fuzzy over these roots; the [tabs] layout below is applied
 # only when a NEW workspace is created (existing ones are just focused).
 
@@ -17,7 +17,7 @@ height = "90%"
 [layout]
 focus = "agent"
 
-# One tab: editor left, Claude Code right (the point of the trial).
+# One tab: editor left, Claude Code right (the point of this setup).
 [tabs.main]
 label = "main"
 

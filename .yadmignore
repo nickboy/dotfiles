@@ -32,6 +32,8 @@ node_modules/
 .config/herdr/config.toml
 # herdr runtime artifacts (the ##template and plugins/config/ ARE tracked)
 .config/herdr/plugins/github/
+.config/herdr/plugins/github-installations/
+.config/herdr/plugins/.locks/
 .config/herdr/plugins.json
 .config/herdr/.plugins.lock
 .config/herdr/*.sock

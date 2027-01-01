@@ -4,14 +4,22 @@
 
 Automates daily system maintenance tasks including:
 
+- Version record: before any upgrade, what is installed is written to
+  `~/.local/state/dotfiles/versions/<date>/` (`brew list --versions`,
+  `mise ls`, `lazy-lock.json`, the yazi lockfile, the Neovim nightly
+  commit). Untracked, kept 30 days (`DM_VERSIONS_KEEP_DAYS`), and a
+  failure there never stops the run
 - Homebrew formula updates (`brew upgrade`)
 - Homebrew cask updates (`brew upgrade --cask --greedy-latest --yes`):
   non-interactive, and also covers version-less casks. A failed step
   names each package and why; download failures (the network) get one
-  retry after a minute, limited to packages still outdated
+  retry after a minute, limited to packages still outdated. Only a
+  second failure counts as one
 - Runs under Homebrew bash 5 when it starts, else macOS `/bin/bash` 3.2,
   so the 9 AM run and `mr` are the same program
-- Zinit plugin updates (`zinit update --all --quiet`)
+- Zinit plugin updates (`zinit update --all --quiet`), with the output in
+  the log. A plugin that reports a failure fails the step, although zinit
+  itself exits 0 then
 - Oh-My-Zsh updates
 - Bob self-update from git master (SHA-cached cargo rebuild, only
   recompiles when upstream advances; a deleted branch fails loudly
@@ -35,6 +43,11 @@ Automates daily system maintenance tasks including:
   are written) is skipped rather than guessed at. Fixing one takes both
   steps: `launchctl bootout gui/$(id -u)/<label>` **and** deleting the
   plist — bootout alone lets it return at the next login.
+- Repeated-failure check on the same plists - warns when a job has been
+  started 5 times or more and its last run failed. launchd keeps only
+  those two numbers, so the warning says no more than that: read the job's
+  own log before acting. The Setapp updater exits 1 when there is no
+  update, and is left out only when its log says so
 - Time Machine backup-age check - warns in the log and via a notification
   when the newest completed backup is older than `TM_WARN_DAYS` (default 30;
   the target is an external disk that travels, and a weekly threshold would

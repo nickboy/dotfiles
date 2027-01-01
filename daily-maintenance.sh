@@ -431,6 +431,19 @@ note_brew_failure() {   # $1 = label, $2 = exit code
     return 0
 }
 
+# What is installed right now, before anything below moves it. A record
+# that cannot be written is worth a line in the log, never a failed run.
+VERSIONS_DIR="$HOME/.local/state/dotfiles/versions"
+echo ""
+echo "----------------------------------------"
+echo "Task: Record installed versions"
+echo -n "Status: "
+if dm_record_versions "$VERSIONS_DIR" "$CURRENT_DATE"; then
+    echo "✓ $VERSIONS_DIR/$CURRENT_DATE (kept $DM_VERSIONS_KEEP_DAYS days)"
+else
+    echo "⚠ not recorded; the upgrades below continue"
+fi
+
 # Run your daily maintenance commands
 # 900s timeout: a stalled network otherwise hangs the whole run (the other
 # network steps are already wrapped; brew was the only unguarded one)
@@ -532,10 +545,17 @@ fi
 # minute; a second failure is reported by name, still as the network.
 if [ "${#BREW_RETRY[@]}" -gt 0 ]; then
     still_outdated=()
-    outdated_now=" $(brew outdated --greedy-latest --quiet 2>/dev/null | tr '\n' ' ') "
-    for pkg in "${BREW_RETRY[@]}"; do
-        case "$outdated_now" in *" $pkg "*) still_outdated+=("$pkg") ;; esac
-    done
+    if outdated_now=$(dm_brew_still_outdated "${BREW_RETRY[@]}"); then
+        while IFS= read -r pkg; do
+            [ -n "$pkg" ] && still_outdated+=("$pkg")
+        done <<<"$outdated_now"
+    else
+        # Homebrew could not say, so retry them all rather than assume.
+        still_outdated=("${BREW_RETRY[@]}")
+    fi
+    if [ "${#still_outdated[@]}" -eq 0 ]; then
+        echo "Downloads that failed earlier are no longer outdated: ${BREW_RETRY[*]}"
+    fi
     if [ "${#still_outdated[@]}" -gt 0 ]; then
         sleep "${DM_BREW_RETRY_DELAY:-60}"
         if ! run_command "Retry failed downloads: ${still_outdated[*]}" dm_tee_stderr "$BREW_ERR" run_with_timeout 900 brew upgrade --yes "${still_outdated[@]}"; then
@@ -571,13 +591,17 @@ if [ -f "$ZINIT_HOME/zinit.zsh" ]; then
     echo "Command: zinit update --all --quiet"
     echo -n "Status: "
 
-    # Run zinit update by sourcing directly (avoid zsh -i which can hang)
-    if zsh -c "source '$ZINIT_HOME/zinit.zsh' && zinit update --all --quiet" >/dev/null 2>&1; then
+    # Run zinit update by sourcing directly (avoid zsh -i which can hang).
+    # The output goes to the log: it used to be thrown away, and a failure
+    # that recurred for weeks had no reason attached.
+    ZINIT_OUT="$HOME/.cache/dotfiles/zinit-update.log"
+    if dm_zinit_update "$ZINIT_HOME" "$ZINIT_OUT"; then
         echo "✓ SUCCESS"
     else
-        echo "✗ FAILED"
+        echo "✗ FAILED (exit code: $?)"
         FAILED_COMMANDS+=("zinit update")
     fi
+    dm_plain_output "$ZINIT_OUT" | tail -40 | sed 's/^/    /'
 else
     echo "Warning: zinit not found, skipping zinit update"
 fi
@@ -605,8 +629,8 @@ update_bob_self
 update_bob_nightly
 
 # Mise-managed runtimes (node, python, ruby, go)
-# `mise upgrade` keeps pinned ranges (e.g. python 3.13.x patches) without
-# jumping major versions. Use `--bump` manually if you want to move to 3.14.
+# `mise upgrade` keeps pinned ranges (e.g. python 3.14.x patches) without
+# jumping minor versions. Use `--bump` manually to move to the next series.
 if command -v mise >/dev/null 2>&1; then
     if ! run_command "Mise runtime upgrade" mise upgrade; then
         FAILED_COMMANDS+=("mise upgrade")
@@ -1115,7 +1139,7 @@ if [ -x /usr/libexec/PlistBuddy ]; then
     done
 
     # SECOND QUESTION, and the orphan scan above cannot answer it: does the
-    # job ever SUCCEED? That scan checks the program PATH. A job whose path
+    # job keep FAILING? That scan checks the program PATH. A job whose path
     # is fine and whose every run fails is invisible to it — proven by
     # ai.openclaw.gateway, which named /opt/homebrew/bin/node (present) and
     # exited 1 with MODULE_NOT_FOUND 288 times, appending a stack trace
@@ -1140,7 +1164,11 @@ if [ -x /usr/libexec/PlistBuddy ]; then
                 loop\ *)
                     # shellcheck disable=SC2086  # splitting "loop <runs> <exit>" is the point
                     set -- $verdict
-                    echo "  ⚠️  $label — FAILS EVERY RUN (${3}), $2 attempts"
+                    if expected=$(dm_launchd_expected_exit "$label" "$3"); then
+                        echo "  $label — last run exited $3, which is normal: $expected"
+                        continue
+                    fi
+                    echo "  ⚠️  $label — last run exited $3, started $2 times since it was loaded"
                     for logkey in StandardErrorPath StandardOutPath; do
                         logpath=$(/usr/libexec/PlistBuddy -c "Print :$logkey" "$plist" 2>/dev/null)
                         [ -n "$logpath" ] && [ -f "$logpath" ] || continue
@@ -1153,8 +1181,10 @@ if [ -x /usr/libexec/PlistBuddy ]; then
     done
     if [ "$loop_count" -gt 0 ]; then
         echo ""
-        echo "  A job that fails every run is not an orphan: the program exists,"
-        echo "  so repointing it is wrong. Either fix what it runs or retire it —"
+        echo "  launchd keeps only a start count and the last exit code, so this may"
+        echo "  be a job that fails every time or one that failed just now: read its"
+        echo "  own log first. It is not an orphan: the program exists, so repointing"
+        echo "  it is wrong. If it does keep failing, fix what it runs or retire it —"
         echo "  launchctl bootout gui/\$(id -u)/<label>, then move the plist out"
         echo "  of ~/Library/LaunchAgents (a subdirectory is not scanned, so that"
         echo "  stays reversible)."
@@ -1171,7 +1201,7 @@ if [ -x /usr/libexec/PlistBuddy ]; then
         # contradicts the warnings above it reads as an all-clear, which is
         # the failure this whole section keeps being corrected for.
         [ "$stale_count" -eq 0 ] && [ "$loop_count" -eq 0 ] && \
-            echo "  None — every program exists, and every job has succeeded once."
+            echo "  None — no missing program, and no job that keeps restarting and last failed."
     else
         echo ""
         echo "  Removing one: launchctl bootout gui/\$(id -u)/<label>, then delete"

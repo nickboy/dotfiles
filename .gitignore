@@ -115,15 +115,14 @@ Library/LaunchAgents/com.daily-maintenance.plist
 # Neovim auto-generated files
 .config/nvim/lazy-lock.json
 
-# Yazi plugin CONTENTS are ya-pkg build artifacts — but package.toml is
-# the tracked declaration (SHA-pinned deps; `ya pkg install` on new
-# machines restores everything from it)
+# Yazi plugin CONTENTS are ya-pkg build artifacts. The tracked declaration
+# is packages.list (names only), see below.
 .config/yazi/plugins/*/
 .config/yazi/flavors/*/
 # ya pkg's LOCKFILE (rev + hash per plugin). `ya pkg upgrade` runs from
 # daily maintenance on every machine, so tracking this made the same file
 # go dirty everywhere and the machines drift apart. The tracked thing is
-# .config/yazi/plugins.list — the NAMES — which bootstrap replays with
+# .config/yazi/packages.list — the NAMES — which bootstrap replays with
 # `ya pkg add`. No pinning by design: every machine takes what upstream
 # has at install time.
 .config/yazi/package.toml

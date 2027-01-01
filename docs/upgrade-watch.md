@@ -57,7 +57,7 @@ maintenance.
    ```
 
 1. **Yazi** — plugins are declared by NAME in the tracked
-   `.config/yazi/plugins.list`; `package.toml` is `ya pkg`'s lockfile and
+   `.config/yazi/packages.list`; `package.toml` is `ya pkg`'s lockfile and
    is deliberately **untracked**. `ya pkg upgrade` runs from daily
    maintenance on every machine, so tracking the lockfile made the same
    file go dirty everywhere and the machines drifted — one had 3 of 13

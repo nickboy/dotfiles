@@ -1,7 +1,8 @@
-# herdr (trial)
+# herdr
 
-[herdr](https://herdr.dev/) is an AI-agent-aware multiplexer under a
-two-week trial for Claude Code sessions only — tmux stays primary.
+[herdr](https://herdr.dev/) is an AI-agent-aware multiplexer. It
+started as a two-week trial in August 2026 and is now the multiplexer in
+daily use here; tmux stays configured as the fallback.
 Managed by herdr's OWN updater since 2026-08-05 (NOT Homebrew —
 upstream disables `herdr update` for brew installs, and only the
 self-updater supports live handoff): upgrade with

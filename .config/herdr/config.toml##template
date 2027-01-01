@@ -44,7 +44,7 @@ prefix = "ctrl+a"
 # punctuation list omits it (verified upstream) — mirrors tmux `bind \\`
 split_vertical = "prefix+backslash"
 
-# workspace entry points (sesh replacement lives here during the trial)
+# workspace entry points (the sesh replacement lives here)
 goto = "prefix+g"
 workspace_picker = "prefix+w"
 new_workspace = "prefix+shift+n"

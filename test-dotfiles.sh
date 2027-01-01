@@ -175,14 +175,14 @@ if command -v eza >/dev/null 2>&1; then
     run_test "eza: non-long aliases carry no dead --git" \
         "! zsh -ic 'alias ls; alias l; alias lt; alias tree' 2>/dev/null | grep -qE '(^| )--git( |\$)'"
 fi
-# yazi plugins are declared in package.toml (ya pkg, SHA-pinned) — the
-# declaration must be yadm-tracked and every declared plugin installed,
-# or new machines silently lose the plugin set (the pre-2026-08 state)
+# yazi plugins are declared by name in packages.list — the declaration
+# must be yadm-tracked and every declared plugin installed, or new machines silently lose the plugin set (the pre-2026-08 state)
 # GUARD NAME MATTERS: this said plugins.list, which #107 renamed to
 # packages.list — so every test below silently stopped running, including
 # the one asserting the list is tracked, which would itself have failed.
 # A guard that names a file is a check that can be switched off by an
-# unrelated rename, and the suite reports green either way.
+# unrelated rename, and the suite reports green either way. One test kept
+# reading the old name until 2026-12-31 and passed on a missing file.
 if [ -f "$HOME/.config/yazi/packages.list" ]; then
     # The NAME LIST is tracked; package.toml (ya pkg's lockfile) is NOT.
     # `ya pkg upgrade` runs from daily maintenance on every machine, so a
@@ -325,7 +325,7 @@ if [ -f "$HOME/.config/yadm/bootstrap" ] && [ -f "$HOME/Brewfile" ]; then
             "! (while IFS= read -r p; do
                   case \"\$p\" in ''|\\#*) continue ;; esac
                   grep -qF \"use = \\\"\$p\\\"\" '$HOME/.config/yazi/package.toml' || echo \"missing \$p\"
-                done < '$HOME/.config/yazi/plugins.list' | grep -q .)"
+                done < '$HOME/.config/yazi/packages.list' | grep -q .)"
     fi
 fi
 if [ -f "$HOME/.config/yazi/package.toml" ]; then
@@ -1286,6 +1286,172 @@ RF_EOF
     run_test "Maintenance captures brew stderr on both upgrade steps" \
         "[ \"\$(grep -cE 'run_command .*dm_tee_stderr .*brew upgrade' '$HOME/daily-maintenance.sh')\" -ge 3 ]"
     rm -rf "$RF_TMP"
+fi
+
+# Maintenance follow-ups (2026-12-31): the brew retry, the zinit output,
+# the version record and the launchd "expected exit" each run against stubs
+# in a throwaway HOME, under both bashes. Nothing here may reach the real
+# brew, zinit or launchctl.
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    MF_TMP=$(mktemp -d)
+    mkdir -p "$MF_TMP/bin" "$MF_TMP/home/.config/nvim" "$MF_TMP/home/.config/yazi" \
+             "$MF_TMP/home/.local/share/bob/nightly" "$MF_TMP/home/.cache/dotfiles" "$MF_TMP/zi"
+    # The stderr of the 2026-12-31 run: only the "on Cask" shape.
+    cat > "$MF_TMP/brew.err" <<'MF_EOF'
+Error: Download failed on Cask 'orca' with message: Download failed: https://example.invalid/orca.dmg
+curl: (56) Recv failure: Connection reset by peer
+
+Error: Download failed on Cask 'font-maple-mono-nf-cn' with message: Download failed: https://example.invalid/f.zip
+curl: (56) Recv failure: Connection reset by peer
+Warning: Not upgrading arc, it is disabled because it is discontinued upstream.
+MF_EOF
+    # brew stub. `outdated` prints $MF_TMP/outdated (absent = brew fails);
+    # `upgrade` logs its packages and exits with $MF_TMP/upgrade.rc.
+    cat > "$MF_TMP/bin/brew" <<MF_EOF
+#!/bin/sh
+case "\$1" in
+    outdated) cat "$MF_TMP/outdated" 2>/dev/null ;;
+    upgrade)  echo "\$*" >> "$MF_TMP/upgrades"; exit "\$(cat "$MF_TMP/upgrade.rc")" ;;
+    list)     echo "jq 1.8.2"; echo "Error: Cask 'renamed' is not installed." >&2; exit 1 ;;
+esac
+MF_EOF
+    printf '#!/bin/sh\necho "node 26.8.1"\n' > "$MF_TMP/bin/mise"
+    # launchctl stub: every job has 25 starts and last exited 1.
+    printf '#!/bin/sh\nprintf "\\truns = 25\\n\\tlast exit code = 1\\n"\n' > "$MF_TMP/bin/launchctl"
+    chmod +x "$MF_TMP/bin/"*
+    echo '{"a":1}' > "$MF_TMP/home/.config/nvim/lazy-lock.json"
+    echo 'rev = "x"' > "$MF_TMP/home/.config/yazi/package.toml"
+    echo '{"target_commitish":"abc"}' > "$MF_TMP/home/.local/share/bob/nightly/bob.json"
+
+    # The real retry code, lifted from the script so the test follows it.
+    {   echo ". \"$HOME/daily-maintenance-lib.sh\""
+        echo 'run_with_timeout() { shift; "$@"; }; FAILED_COMMANDS=(); BREW_RETRY=(); BREW_ERR="$MF/err"; DM_BREW_RETRY_DELAY=0'
+        sed -n '/^run_command() {/,/^}/p; /^note_brew_failure() {/,/^}/p' "$HOME/daily-maintenance.sh"
+        echo 'cp "$MF/brew.err" "$BREW_ERR"; note_brew_failure "brew upgrade" 1'
+        sed -n '/^if \[ "${#BREW_RETRY\[@\]}" -gt 0 \]; then/,/^fi/p' "$HOME/daily-maintenance.sh"
+        echo 'echo "FAILED=${FAILED_COMMANDS[*]-}"'
+    } > "$MF_TMP/retry.sh"
+
+    # A zinit that fails the way the real one does. Its cleanup prints a
+    # string starting with the colour code, so without colours zsh reads
+    # "-value-" as options and dies, with the message sent to /dev/null.
+    cat > "$MF_TMP/zi/zinit.zsh" <<'MF_EOF'
+zmodload zsh/terminfo
+col=""; [[ ${terminfo[colors]:-0} -ge 8 ]] && col=$'\e[32m'
+zinit() {
+    print "Updating junegunn/fzf"
+    [[ -n $MF_PLUGIN_FAILS ]] && print "Warning: a/b update returned 1"
+    [[ -n $MF_ZINIT_DIES ]] && { print -u2 "zinit: disk full"; exit 7 }
+    forget() {
+        builtin emulate -LR zsh
+        for k in "-value-,CMAKE_GENERATOR,-default-"; { builtin print -Prn "${col}$k%f%b" }
+    }
+    forget &>/dev/null
+    return 0
+}
+MF_EOF
+
+    mkdir -p "$MF_TMP/setapp-ok" "$MF_TMP/setapp-bad" "$MF_TMP/setapp-died" "$MF_TMP/agents"
+    MF_SU='2026/12/31 18:35:59:047     [com.setapp.updater] Silent update: Did failed update with error'
+    echo "$MF_SU (domain=SUSparkleErrorDomain, code=1001)" > "$MF_TMP/setapp-ok/com.setapp 2026-12-31.log"
+    echo "$MF_SU (domain=SUSparkleErrorDomain, code=2001)" > "$MF_TMP/setapp-bad/com.setapp 2026-12-31.log"
+    { cat "$MF_TMP/setapp-ok/com.setapp 2026-12-31.log"
+      echo '2027/01/01 00:44:02:171     [com.setapp.updater.application-lifecycle] SetappUpdater did finish launching'
+    } > "$MF_TMP/setapp-died/com.setapp 2026-12-31.log"
+
+    for MF_BASH in /bin/bash /opt/homebrew/bin/bash; do
+        [ -x "$MF_BASH" ] || continue
+        MF_V=$("$MF_BASH" -c 'echo ${BASH_VERSINFO[0]}')
+        MF_ENV="env -u TERM -u DM_SETAPP_LOG_DIR -u TIMEOUT_CMD HOME='$MF_TMP/home' MF='$MF_TMP' PATH='$MF_TMP/bin:$PATH'"
+        MF_LIB=". '$HOME/daily-maintenance-lib.sh' >/dev/null 2>&1;"
+
+        run_test "brew failures [bash $MF_V]: the 'on Cask' shape alone is a download" \
+            "[ \"\$($MF_ENV $MF_BASH -c \"$MF_LIB dm_brew_failures '$MF_TMP/brew.err'\" | tr '\n' ';')\" = 'orca download;font-maple-mono-nf-cn download;' ]"
+
+        printf 'jq\n' > "$MF_TMP/outdated"; echo 0 > "$MF_TMP/upgrade.rc"; : > "$MF_TMP/upgrades"
+        run_test "brew retry [bash $MF_V]: nothing outdated any more is no failure and no retry" \
+            "$MF_ENV $MF_BASH '$MF_TMP/retry.sh' | grep -qx 'FAILED=' && [ ! -s '$MF_TMP/upgrades' ]"
+        printf 'jq\nstablyai/orca/orca\n' > "$MF_TMP/outdated"; : > "$MF_TMP/upgrades"
+        run_test "brew retry [bash $MF_V]: one retry, for the outdated package only, by its tap name" \
+            "$MF_ENV $MF_BASH '$MF_TMP/retry.sh' | grep -qx 'FAILED=' && [ \"\$(cat '$MF_TMP/upgrades')\" = 'upgrade --yes stablyai/orca/orca' ]"
+        echo 1 > "$MF_TMP/upgrade.rc"; : > "$MF_TMP/upgrades"
+        run_test "brew retry [bash $MF_V]: a second failure is reported, after one retry" \
+            "$MF_ENV $MF_BASH '$MF_TMP/retry.sh' | grep -q '^FAILED=brew download.*orca' && [ \"\$(grep -c . '$MF_TMP/upgrades')\" = 1 ]"
+        rm -f "$MF_TMP/outdated"; : > "$MF_TMP/upgrades"
+        run_test "brew retry [bash $MF_V]: 'brew outdated' failing is not read as all current" \
+            "$MF_ENV $MF_BASH '$MF_TMP/retry.sh' | grep -q '^FAILED=brew download' && grep -q 'orca font-maple-mono-nf-cn' '$MF_TMP/upgrades'"
+
+        if command -v zsh >/dev/null 2>&1; then
+            # First prove the stub has the bug, or the next test shows nothing.
+            run_test "zinit [bash $MF_V]: the fixture dies without TERM, as zinit does" \
+                "! $MF_ENV zsh -c \"source '$MF_TMP/zi/zinit.zsh' && zinit update\" >/dev/null 2>&1"
+            run_test "zinit [bash $MF_V]: the completion error does not fail the update" \
+                "$MF_ENV $MF_BASH -c \"$MF_LIB dm_zinit_update '$MF_TMP/zi' '$MF_TMP/zi.out'\" && grep -q 'Updating junegunn' '$MF_TMP/zi.out'"
+            run_test "zinit [bash $MF_V]: a failed plugin is a failure although zinit exits 0" \
+                "! $MF_ENV MF_PLUGIN_FAILS=1 $MF_BASH -c \"$MF_LIB dm_zinit_update '$MF_TMP/zi' '$MF_TMP/zi.out'\""
+            run_test "zinit [bash $MF_V]: a real error keeps its exit code and its message" \
+                "$MF_ENV MF_ZINIT_DIES=1 $MF_BASH -c \"$MF_LIB dm_zinit_update '$MF_TMP/zi' '$MF_TMP/zi.out'\"; [ \$? -eq 7 ] && grep -q 'disk full' '$MF_TMP/zi.out'"
+        fi
+        printf '\033[32mUpdating a/b\033[0m\n\n#=#=#   \r#####   12.5%%\r######## 100.0%%\n.....Updating c/d\n...\n# a comment\n' > "$MF_TMP/raw"
+        run_test "plain output [bash $MF_V]: drops colours, bars and dots, keeps the text" \
+            "[ \"\$($MF_ENV $MF_BASH -c \"$MF_LIB dm_plain_output '$MF_TMP/raw'\" | tr '\n' ';')\" = 'Updating a/b;Updating c/d;# a comment;' ]"
+
+        rm -rf "$MF_TMP/v"; mkdir -p "$MF_TMP/v/2020-01-01" "$MF_TMP/v/2026-12-25" "$MF_TMP/v/2020-01-01-notes" "$MF_TMP/v/.partial-9"
+        MF_KEEP="DM_VERSIONS_KEEP_DAYS=\$(( ( \$(date +%s) - 1798156800 ) / 86400 + 9 ))"
+        run_test "versions [bash $MF_V]: records every source, even one that exits non-zero" \
+            "$MF_ENV $MF_KEEP $MF_BASH -c \"$MF_LIB dm_record_versions '$MF_TMP/v' 2026-12-31\" && [ \"\$(/bin/ls '$MF_TMP/v/2026-12-31' | tr '\n' ' ')\" = 'brew.txt lazy-lock.json mise.txt nvim-nightly.json yazi-package.toml ' ]"
+        run_test "versions [bash $MF_V]: prunes old dated folders and nothing else" \
+            "[ \"\$(/bin/ls -A '$MF_TMP/v' | tr '\n' ' ')\" = '2020-01-01-notes 2026-12-25 2026-12-31 ' ]"
+        echo first > "$MF_TMP/v/2026-12-31/brew.txt"
+        run_test "versions [bash $MF_V]: a second run the same day keeps the first record" \
+            "$MF_ENV $MF_KEEP $MF_BASH -c \"$MF_LIB dm_record_versions '$MF_TMP/v' 2026-12-31\" && grep -qx first '$MF_TMP/v/2026-12-31/brew.txt'"
+        run_test "versions [bash $MF_V]: an unwritable root fails quietly" \
+            "! $MF_ENV $MF_BASH -c \"$MF_LIB dm_record_versions /dev/null/x 2026-12-31\""
+
+        MF_EXP="dm_launchd_expected_exit com.setapp.DesktopClient.SetappUpdater"
+        run_test "launchd expected exit [bash $MF_V]: Setapp's logged 'no update' is expected" \
+            "$MF_ENV DM_SETAPP_LOG_DIR='$MF_TMP/setapp-ok' $MF_BASH -c \"$MF_LIB $MF_EXP 1\""
+        run_test "launchd expected exit [bash $MF_V]: another updater error is not" \
+            "! $MF_ENV DM_SETAPP_LOG_DIR='$MF_TMP/setapp-bad' $MF_BASH -c \"$MF_LIB $MF_EXP 1\""
+        run_test "launchd expected exit [bash $MF_V]: nor a start that died before checking" \
+            "! $MF_ENV DM_SETAPP_LOG_DIR='$MF_TMP/setapp-died' $MF_BASH -c \"$MF_LIB $MF_EXP 1\""
+        run_test "launchd expected exit [bash $MF_V]: nor another exit code, a missing log, or another job" \
+            "! $MF_ENV DM_SETAPP_LOG_DIR='$MF_TMP/setapp-ok' $MF_BASH -c \"$MF_LIB $MF_EXP 2\" && ! $MF_ENV DM_SETAPP_LOG_DIR='$MF_TMP/none' $MF_BASH -c \"$MF_LIB $MF_EXP 1\" && ! $MF_ENV DM_SETAPP_LOG_DIR='$MF_TMP/setapp-ok' $MF_BASH -c \"$MF_LIB dm_launchd_expected_exit com.other 1\""
+    done
+
+    # The report itself, with a real loop beside the Setapp updater.
+    if [ -x /usr/libexec/PlistBuddy ]; then
+        for MF_L in com.test.loop com.setapp.DesktopClient.SetappUpdater; do
+            /usr/libexec/PlistBuddy -c "Add :Program string /bin/echo" "$MF_TMP/agents/$MF_L.plist" >/dev/null 2>&1
+        done
+        { echo ". \"$HOME/daily-maintenance-lib.sh\""
+          awk '/^# --- Orphaned LaunchAgents/,/^# --- Machine-local extras/' "$HOME/daily-maintenance.sh" | sed '$d'
+        } > "$MF_TMP/scan.sh"
+        MF_SCAN="$MF_ENV LAUNCHD_SCAN_DIRS='$MF_TMP/agents' DM_SETAPP_LOG_DIR='$MF_TMP/setapp"
+        run_test "launchd loop report: a looping job is still reported, with only what launchd knows" \
+            "$MF_SCAN-ok' bash '$MF_TMP/scan.sh' | grep -q '⚠️  com.test.loop — last run exited 1, started 25 times' && ! grep -q 'FAILS EVERY RUN' '$HOME/daily-maintenance.sh'"
+        run_test "launchd loop report: Setapp's 'no update' exit is not a warning" \
+            "! { $MF_SCAN-ok' bash '$MF_TMP/scan.sh' | grep -q '⚠️  com.setapp'; }"
+        run_test "launchd loop report: a broken Setapp updater is a warning" \
+            "$MF_SCAN-bad' bash '$MF_TMP/scan.sh' | grep -q '⚠️  com.setapp'"
+    fi
+
+    # The Neovim half of ctrl+h/j/k/l is loaded from herdr's plugin folder,
+    # whose layout changed in 0.9. -u NONE: no config, no plugins, no network.
+    # HOME is set inside nvim: bob's launcher needs the real one to start.
+    if command -v nvim >/dev/null 2>&1; then
+        for MF_L in github-installations/vim-herdr-navigation-x/1-0/checkout github/vim-herdr-navigation-x; do
+            rm -rf "$MF_TMP/home/.config/herdr"
+            mkdir -p "$MF_TMP/home/.config/herdr/plugins/$MF_L/editor"
+            echo 'io.write("LOADED")' > "$MF_TMP/home/.config/herdr/plugins/$MF_L/editor/nvim.lua"
+            run_test "herdr_nav.lua finds the plugin under ${MF_L%%/*}/" \
+                "XDG_STATE_HOME='$MF_TMP/home/s' nvim --headless -u NONE -i NONE --cmd \"let \\\$HOME='$MF_TMP/home'\" -c 'luafile $HOME/.config/nvim/after/plugin/herdr_nav.lua' -c qa 2>&1 | grep -q LOADED"
+        done
+    fi
+
+    run_test "Maintenance records versions before the first upgrade" \
+        "[ \"\$(grep -n 'dm_record_versions' '$HOME/daily-maintenance.sh' | head -1 | cut -d: -f1)\" -lt \"\$(grep -n '^run_command .*brew upgrade' '$HOME/daily-maintenance.sh' | head -1 | cut -d: -f1)\" ]"
+    rm -rf "$MF_TMP"
 fi
 
 # The orphan scan asks whether a program PATH exists. A job whose path is

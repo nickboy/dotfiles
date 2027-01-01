@@ -572,7 +572,7 @@ if command -v tv &> /dev/null; then
     alias tvt='tv text'
 fi
 
-# herdr trial: let TUIs that use C-hjkl themselves (lazygit) receive the
+# herdr: let TUIs that use C-hjkl themselves (lazygit) receive the
 # chord instead of vim-herdr-navigation moving pane focus
 if command -v herdr &> /dev/null; then
     export HERDR_NAV_PASSTHROUGH_RE='^lazygit$'

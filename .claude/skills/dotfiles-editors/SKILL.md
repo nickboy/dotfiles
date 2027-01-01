@@ -32,7 +32,7 @@ Neovim is managed by **bob** (not Homebrew):
 ```bash
 bob use stable        # Switch to stable
 bob use nightly       # Switch to nightly
-bob update            # Update current version
+bob install nightly   # Update the nightly build
 bob ls                # List installed versions
 ```
 

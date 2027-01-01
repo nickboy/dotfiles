@@ -427,25 +427,137 @@ dm_tee_stderr() {   # $1 = file, rest = command
 #
 # Why: the main log only ever said "✗ FAILED (exit code: 1)". The reason
 # went to the separate error log, so a run that upgraded 10 packages and
-# lost ONE download read the same as a broken Homebrew. The detail line
-# "Error: Download failed on Cask 'x' with message: …" is skipped (the
-# name test rejects it); its summary "Error: x: Download failed for x."
-# carries the same fact once.
+# lost ONE download read the same as a broken Homebrew.
+#
+# Two shapes name a failed download and a run may print only ONE of them:
+#   Error: x: Download failed for x.
+#   Error: Download failed on Cask 'x' with message: …
+# Reading only the first made the 2026-12-31 run report "brew upgrade
+# failed" for two casks that installed minutes later: its stderr held only
+# the second. Names are deduplicated, so a run with both counts once.
 dm_brew_failures() {   # $1 = captured brew stderr
-    sed -nE 's/^Error: ([[:alnum:]@._+-]+): (.*)$/\1 \2/p' "$1" 2>/dev/null \
+    sed -nE -e "s/^Error: Download failed on [A-Za-z ]+ '([^' ]+)[^']*' with message:.*/\\1 Download failed/p" \
+        -e 's/^Error: ([[:alnum:]@._+-]+): (.*)$/\1 \2/p' "$1" 2>/dev/null \
         | awk '!seen[$1]++ { print $1, ($2 == "Download" && $3 == "failed") ? "download" : "other" }'
 }
 
-# Detect a launchd job that FAILS EVERY TIME, which the orphan scan cannot
-# see. That scan asks whether the program PATH exists; this asks whether the
-# job ever succeeds. The two miss opposite things, and the gap was paid for:
+# Which of these packages does Homebrew still list as outdated? Prints them
+# as Homebrew names them, one per line. Returns 1 when Homebrew could not
+# answer, so the caller never reads a failed query as "all current".
+#
+# Compared by last path component: errors say `orca`, while `brew outdated`
+# lists a tap package as `stablyai/orca/orca`.
+dm_brew_still_outdated() {   # $@ = package names
+    local listed name line
+    listed=$(brew outdated --greedy-latest --quiet 2>/dev/null) || return 1
+    for name in "$@"; do
+        while IFS= read -r line; do
+            [ "${line##*/}" = "${name##*/}" ] && { printf '%s\n' "$line"; break; }
+        done <<<"$listed"
+    done
+    return 0
+}
+
+# Update every zinit plugin, keeping the output in a file. Returns 0 only
+# when zinit finished AND no plugin reported a failure.
+#
+# TERM is set on purpose. launchd provides none, so zinit's colour codes
+# are empty, and its completion cleanup then runs `print -Prn` on a string
+# that starts with "-value-,…". zsh reads that as options and the whole
+# shell dies with exit 1, AFTER the updates, whenever a plugin carrying
+# completions (fzf) was replaced. zinit sends the message to /dev/null, so
+# it cannot be recognised in the output; with colours the string starts
+# with an escape code and the error does not happen. Reproduced 2026-12-31
+# in a copy: TERM unset or dumb exits 1, xterm-256color exits 0.
+#
+# The second check is the opposite case: zinit exits 0 when a plugin fails
+# and only prints "Warning: <plugin> update returned <n>".
+dm_zinit_update() {   # $1 = zinit.git dir, $2 = output file
+    local rc=0
+    TERM=xterm-256color zsh -c "source '$1/zinit.zsh' && zinit update --all --quiet" >"$2" 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ] && dm_plain_output "$2" | grep -E 'update returned [1-9]' >/dev/null; then
+        rc=1
+    fi
+    return "$rc"
+}
+
+# A captured terminal log as plain text: no colour codes, no progress
+# bars, no blank or dots-only lines.
+dm_plain_output() {   # $1 = file
+    LC_ALL=C tr '\r' '\n' <"$1" 2>/dev/null \
+        | LC_ALL=C sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g; s/^\\.+//' \
+        | LC_ALL=C grep -vE '^[[:space:]]*$|^[[:space:]]*[#=O-]*#[#=O -]*([0-9.]+%)?[[:space:]]*$' || true
+}
+
+# Record what is installed BEFORE the upgrades, so "it worked yesterday"
+# has an answer. Nothing else keeps it: the mise, LazyVim, yazi and bob
+# steps move versions without logging the old ones, and both lockfiles are
+# untracked by design.
+#
+# One folder per day, kept DM_VERSIONS_KEEP_DAYS days. The first run of a
+# day wins: a second `mr` would otherwise replace the "before" state with
+# the "after" one. Built under a temporary name and moved into place, so a
+# killed run leaves no half-written record under a date.
+#
+# Every source is optional and bounded, and a source that exits non-zero
+# still keeps its output: `brew list --versions` lists everything and then
+# fails over one renamed cask. Only folders named as a date are pruned;
+# anything else in the directory is not ours.
+DM_VERSIONS_KEEP_DAYS=${DM_VERSIONS_KEEP_DAYS:-30}
+
+dm_record_versions() {   # $1 = root dir, $2 = today (YYYY-MM-DD)
+    local root="$1" today="$2" tmp cutoff d name bob
+    local -a bound=()
+    [ -n "$root" ] && [ -n "$today" ] || return 1
+    mkdir -p "$root" 2>/dev/null || return 1
+    if [ ! -d "$root/$today" ]; then
+        [ -n "${TIMEOUT_CMD:-}" ] && bound=("$TIMEOUT_CMD" 60)
+        rm -rf "$root"/.partial-*
+        tmp="$root/.partial-$$"
+        mkdir "$tmp" 2>/dev/null || return 1
+        command -v brew >/dev/null 2>&1 \
+            && ${bound[@]+"${bound[@]}"} brew list --versions >"$tmp/brew.txt" 2>/dev/null </dev/null
+        command -v mise >/dev/null 2>&1 \
+            && ${bound[@]+"${bound[@]}"} mise ls >"$tmp/mise.txt" 2>/dev/null </dev/null
+        cp "$HOME/.config/nvim/lazy-lock.json" "$tmp/" 2>/dev/null
+        cp "$HOME/.config/yazi/package.toml" "$tmp/yazi-package.toml" 2>/dev/null
+        for bob in "$HOME/Library/Application Support/bob" "$HOME/.local/share/bob"; do
+            [ -f "$bob/nightly/bob.json" ] || continue
+            cp "$bob/nightly/bob.json" "$tmp/nvim-nightly.json" 2>/dev/null
+            break
+        done
+        find "$tmp" -type f -empty -delete 2>/dev/null
+        # rmdir succeeds only when nothing was recorded: say so, and leave
+        # no empty folder that would look like a record.
+        rmdir "$tmp" 2>/dev/null && return 1
+        mv "$tmp" "$root/$today" 2>/dev/null || { rm -rf "$tmp"; return 1; }
+    fi
+    # BSD date, then GNU. No cutoff means no pruning, never prune-all.
+    cutoff=$(date -v-"${DM_VERSIONS_KEEP_DAYS}"d +%Y%m%d 2>/dev/null \
+        || date -d "$DM_VERSIONS_KEEP_DAYS days ago" +%Y%m%d 2>/dev/null)
+    case "$cutoff" in ''|*[!0-9]*) return 0 ;; esac
+    for d in "$root"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        name=${d##*/}
+        [ "${name//-/}" -lt "$cutoff" ] && rm -rf "$d"
+    done
+    return 0
+}
+
+# Detect a launchd job that keeps being started and keeps failing, which the
+# orphan scan cannot see. That scan asks whether the program PATH exists;
+# this asks how the job last ended. The two miss opposite things, and the gap was paid for:
 # ai.openclaw.gateway named /opt/homebrew/bin/node — which exists — while
 # node exited 1 with MODULE_NOT_FOUND on every launch, 288 times, appending
 # a stack trace each time until the error log reached 1.5 GB. Three months,
 # invisible, on a machine that had already been taken down once by a full
 # disk.
 #
-# Prints "loop <runs> <exit>" when the job is looping, else "ok".
+# Prints "loop <runs> <exit>" when the job looks like a loop, else "ok".
+#
+# launchd keeps a run COUNT and the LAST exit code, no history. So "loop"
+# means "started many times and the last run failed", which is not proof
+# that every run failed: the report must not say more than that.
 #
 # `(neverexited)` means STILL RUNNING and is the healthy case — a first
 # pass that flagged any non-zero-looking value reported eight healthy
@@ -479,4 +591,29 @@ dm_launchd_loop_check() {   # $1 = label; optional $2 = `launchctl print` text
     else
         echo ok
     fi
+}
+
+# Is this non-zero exit the job's normal way to say "nothing to do"? Prints
+# the reason and returns 0 only on evidence from the job's own log.
+#
+# Setapp's updater exits 1 whenever there is no update: 13 to 25 starts, a
+# warning every day, nothing wrong. Exempting the label would also hide a
+# broken updater, so read its log: the LAST updater line must be Sparkle's
+# "no update" (SUSparkleErrorDomain 1001). The lifecycle line counts as an
+# updater line, so a start that died before checking is still reported, and
+# so is a log too old to describe the last run.
+dm_launchd_expected_exit() {   # $1 = label, $2 = exit code
+    local dir f last=""
+    [ "$1:$2" = "com.setapp.DesktopClient.SetappUpdater:1" ] || return 1
+    dir="${DM_SETAPP_LOG_DIR:-$HOME/Library/Logs/Setapp}"
+    [ -d "$dir" ] || return 1
+    # Dated names, so glob order is time order and the last match is newest.
+    while IFS= read -r f; do
+        f=$(grep -F '[com.setapp.updater' "$f" 2>/dev/null | tail -1)
+        [ -n "$f" ] && last="$f"
+    done <<<"$(find "$dir" -name 'com.setapp *.log' -mtime -2 2>/dev/null | sort)"
+    case "$last" in
+        *'(domain=SUSparkleErrorDomain, code=1001)'*) echo "its log says no update was available"; return 0 ;;
+    esac
+    return 1
 }

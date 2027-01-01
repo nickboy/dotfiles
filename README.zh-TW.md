@@ -97,7 +97,7 @@ bash ~/install-daily-maintenance.sh
   的快捷鍵總覽（英文）
 - [docs/troubleshooting.md](docs/troubleshooting.md) — 常見問題與
   排除方式（英文）
-- [docs/herdr.zh-TW.md](docs/herdr.zh-TW.md) — herdr 試驗筆記、插件
+- [docs/herdr.zh-TW.md](docs/herdr.zh-TW.md) — herdr 筆記、插件
   安裝、已知限制
 - [docs/herdr-setup.md](docs/herdr-setup.md) — herdr 雙機建置指南
   （Mac + 遠端 Linux，英文）
@@ -644,14 +644,14 @@ zjd             # zellij delete-session
     └── catppuccin-mocha.kdl      # Catppuccin Mocha 主題
 ```
 
-## herdr（試驗中）
+## herdr
 
-[herdr](https://herdr.dev/) 是感知 AI agent 狀態的多工器，目前進行
-兩週試驗——只承載 Claude Code session，tmux 仍是主力。設定在
+[herdr](https://herdr.dev/) 是感知 AI agent 狀態的多工器，2026 年 8 月
+試用後成為這裡日常使用的多工器；tmux 保留設定，作為備援。設定在
 `~/.config/herdr/config.toml`（ctrl+a prefix、對映 tmux 鍵位、
 Catppuccin）；插件屬機器本地產物，以 SHA 釘版安裝。
 
-試驗筆記、插件安裝指令與已知限制：
+筆記、插件安裝指令與已知限制：
 [docs/herdr.zh-TW.md](docs/herdr.zh-TW.md)。完整雙機建置指南
 （工作筆電／遠端 Linux）：[docs/herdr-setup.md](docs/herdr-setup.md)
 （英文）。
@@ -1118,13 +1118,13 @@ mise ls
 
 # 安裝特定版本
 mise use node@22
-mise use python@3.13
+mise use python@3.14
 
 # 專案設定（在專案根目錄建立 .mise.toml）
 mise use node@18    # 建立/更新 .mise.toml
 
 # 全域設定
-mise use -g node@lts python@3.13
+mise use -g node@lts python@3.14
 
 # 讀取現有版本檔案（.nvmrc、.python-version 等）
 ```

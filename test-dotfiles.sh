@@ -258,6 +258,42 @@ run_test "no tracked file under .ssh or .claude is ignored" \
     "[ \"\$( { yadm ls-files .ssh/ .claude/ 2>/dev/null || git ls-files .ssh/ .claude/ 2>/dev/null; } |
         while read -r f; do _ci \"\$f\" && echo x; done | wc -l | tr -d ' ')\" = 0 ]"
 
+# SSH precedence, asserted through the RESOLVER and never by reading the files.
+# `IdentitiesOnly no` in 10-github-1password.conf cannot defeat `Host *` in
+# 00-defaults.conf and never could: ssh takes the FIRST value it sees for each
+# keyword and reads config.d in glob order, so the MORE SPECIFIC block loses.
+# Specificity does not break the tie, only order does. That inert fix shipped
+# with a comment explaining why it worked and sat unnoticed for three months --
+# measured 2026-11-27, `ssh -G github.com` reported `identitiesonly yes` and
+# GitHub auth silently used an on-disk key instead of the agent. The exclusion
+# now lives in the file that SETS the keyword, as `Host * !github.com`.
+#
+# BOTH polarities, because the obvious over-broad fix passes the first case and
+# fails the third: wrapping the WHOLE `Host *` block in `!github.com` gets
+# `identitiesonly no` right while stripping github.com of ControlMaster,
+# Compression, ServerAlive* and SetEnv TERM -- verified, `compression` fell
+# back to the built-in `no`. A test that only checked identitiesonly would
+# have called that correct.
+if command -v ssh >/dev/null 2>&1 &&
+   [ -f .ssh/config.d/00-defaults.conf ] &&
+   [ -f .ssh/config.d/10-github-1password.conf ]; then
+    SSHP="$(mktemp -d)/glob.conf"
+    # Concatenating in glob order is exactly what `Include config.d/*` does.
+    cat .ssh/config.d/00-defaults.conf \
+        .ssh/config.d/10-github-1password.conf > "$SSHP"
+    SSHG="ssh -F '$SSHP' -G"
+    run_test "ssh resolver: github.com gets identitiesonly no (agent usable)" \
+        "$SSHG github.com 2>/dev/null | grep -qx 'identitiesonly no'"
+    run_test "ssh resolver: a non-github host keeps identitiesonly yes" \
+        "$SSHG example.com 2>/dev/null | grep -qx 'identitiesonly yes'"
+    run_test "ssh resolver: github.com still inherits the Host * defaults" \
+        "$SSHG github.com 2>/dev/null | grep -qx 'compression yes' &&
+         $SSHG github.com 2>/dev/null | grep -qx 'controlmaster auto'"
+    run_test "ssh resolver: github.com is routed at the 1Password agent" \
+        "$SSHG github.com 2>/dev/null | grep -q '^identityagent .*1password'"
+fi
+
+
 # Third-party formulae must be TRUSTED BEFORE `brew bundle`, or Homebrew
 # skips them and bundle reports success having installed nothing. Trust
 # lives in ~/.homebrew/trust.json, which is machine-local and untracked,
@@ -1250,6 +1286,41 @@ RF_EOF
     run_test "Maintenance captures brew stderr on both upgrade steps" \
         "[ \"\$(grep -cE 'run_command .*dm_tee_stderr .*brew upgrade' '$HOME/daily-maintenance.sh')\" -ge 3 ]"
     rm -rf "$RF_TMP"
+fi
+
+# The orphan scan asks whether a program PATH exists. A job whose path is
+# fine and whose EVERY RUN fails is invisible to it — ai.openclaw.gateway
+# named /opt/homebrew/bin/node (present) and exited 1 with MODULE_NOT_FOUND
+# 288 times, appending a stack trace until its error log reached 1.5 GB,
+# unnoticed for three months on the machine a full disk had already taken
+# down once. Two detectors, opposite blind spots.
+#
+# The cases are the real shapes measured on this machine before the two
+# offenders were retired: 288/exit 1 and 300/exit 78:EX_CONFIG against
+# one-off failures at 1 and 2 runs.
+if [ -f "$HOME/daily-maintenance-lib.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$HOME/daily-maintenance-lib.sh"
+    _mkprint() { printf '\tstate = spawn scheduled\n\truns = %s\n\tlast exit code = %s\n' "$1" "$2"; }
+    run_test "launchd loop: a job failing every run is a loop" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 288 1)\")\" = 'loop 288 1' ]"
+    # launchctl labels the code — 78:EX_CONFIG. A first version read the
+    # whole string as non-numeric and called synergy3's 300-run loop
+    # healthy, which is the exact case this check exists for.
+    run_test "launchd loop: a LABELLED exit code still counts" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 300 78:EX_CONFIG)\")\" = 'loop 300 78' ]"
+    # (neverexited) means STILL RUNNING. A first pass flagged any
+    # non-zero-looking value and reported eight healthy agents.
+    # HIGH run count on purpose. With runs=1 this passes even without the
+    # numeric guard, because the threshold alone rejects it — the test would
+    # then be green for the wrong reason, which a break test exposed:
+    # deleting the guard changed nothing.
+    run_test "launchd loop: a long-running job is not a loop" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 300 '(neverexited)')\")\" = ok ]"
+    run_test "launchd loop: a one-off failure is not a loop" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 1 1)\")\" = ok ]"
+    run_test "launchd loop: success at any run count is ok" \
+        "[ \"\$(dm_launchd_loop_check x \"\$(_mkprint 300 0)\")\" = ok ]"
 fi
 
 # Two causes wear one symptom in the launchd scan, and they need OPPOSITE

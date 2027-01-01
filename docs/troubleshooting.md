@@ -42,10 +42,30 @@ key.
 `~/.ssh/config.d/00-defaults.conf` applies globally and makes ssh
 skip agent-offered keys.
 
-**Fix:** Set `IdentitiesOnly no` for the GitHub host specifically.
+**Setting `IdentitiesOnly no` in `10-github-1password.conf` does NOT
+fix it.** ssh takes the FIRST value it sees for each keyword and reads
+`config.d` in glob order, so `00-`'s `Host *` is read first and wins —
+being more specific buys the later block nothing. That fix was
+documented here, shipped, and was inert for three months; measured
+2026-11-27, `ssh -G github.com` still reported `identitiesonly yes`.
+
+**Fix:** exclude the host from the keyword in `00-defaults.conf`,
+which is where the value is actually set:
+
+```ssh-config
+Host * !github.com
+    IdentitiesOnly yes
+```
+
+Negate on that one keyword only — wrapping the whole `Host *` block
+in `!github.com` also strips github.com of `ControlMaster`,
+`Compression`, `ServerAlive*` and `SetEnv TERM`.
+
+Verify with the resolver, never by reading the files:
 
 ```bash
-grep -A2 "^Host github.com" ~/.ssh/config.d/10-github-1password.conf
+ssh -G github.com | grep -E 'identitiesonly|identityagent'
+# identitiesonly no   <- agent keys are now usable
 ```
 
 ## Yazi opens with "Press Enter to continue with preset settings"

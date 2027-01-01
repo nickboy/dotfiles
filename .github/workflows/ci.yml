@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -55,7 +55,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y shellcheck libxml2-utils
           pip install yamllint
-          npm install -g markdownlint-cli@0.49.1
+          npm install -g markdownlint-cli@0.50.1
 
       - name: Lint shell scripts (shebang-detected, includes extensionless)
         run: |
@@ -84,7 +84,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          pip install zizmor==1.29.0
+          pip install zizmor==1.33.1
           "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml
           zizmor --no-progress .github/workflows/
 
@@ -244,11 +244,11 @@ jobs:
       # runs `docker run ghcr.io/trufflesecurity/trufflehog:<version>`
       # and that input defaults to the MUTABLE `latest` tag, the same
       # class of mutable ref that got Trivy's @master pinned earlier.
-      # NOTE the tag has NO `v` prefix: the git tag is v3.97.1 but the
-      # GHCR tag is 3.97.1. `v3.97.1` is a 404 and docker run exits 125
+      # NOTE the tag has NO `v` prefix: the git tag is v3.101.0 but the
+      # GHCR tag is 3.101.0. `v3.101.0` is a 404 and docker run exits 125
       # (image pull failure), which reads as a scan failure, not a typo.
-      # Re-verified against the registry for this bump — 3.97.1 → 200,
-      # v3.97.1 → 404 — because the whole trap is that the wrong one is
+      # Re-verified against the registry for this bump — 3.101.0 → 200,
+      # v3.101.0 → 404 — because the whole trap is that the wrong one is
       # the one a human would write.
       #
       # BUMP BOTH LINES OR NEITHER. Dependabot only sees `uses:` and will
@@ -256,10 +256,10 @@ jobs:
       # as a scanner upgrade and is not one: the action would still pull
       # the old image.
       - name: Check for secrets (blocking)
-        uses: trufflesecurity/trufflehog@20652fbbdefffcdaa493a5bf57ab2ac6b1db715b # v3.97.1
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47 # v3.101.0
         with:
           path: ./
-          version: 3.97.1
+          version: 3.101.0
           extra_args: --results=verified
 
       # Second, complementary net. --results=verified above means

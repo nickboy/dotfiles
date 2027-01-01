@@ -285,9 +285,17 @@ SSH 設定使用 `Include config.d/*` 將共用預設值與機器特定設定
    mkdir -p ~/.ssh/sockets ~/.ssh/config.d && chmod 700 ~/.ssh/sockets
    ```
 
-**注意**：SSH 使用「第一個匹配勝出」規則 — 公司的特定
-`Host` 設定永遠優先於 `00-defaults.conf` 中的 `Host *`
-預設值。你的公司設定不會被覆蓋。
+**注意**：SSH 對每個關鍵字取**第一個**看到的值，並依 glob
+順序讀取 `config.d/*`。**具體程度不決定勝負，只有順序決定。**
+排在 `00-defaults.conf` 之後的檔案裡的 `Host corp.example.com`
+區塊，對於 `Host *` 已經設過的鍵會被靜默忽略。要覆寫預設值，
+檔名必須在 glob 順序上排在 `00-` **之前**（例如 `0-corp.conf`）；
+寫在 `~/.ssh/config` 的 `Include` 之下的設定最後才讀，贏不了任何
+東西。一律用 resolver 確認，不要靠讀檔案判斷：
+
+```bash
+ssh -G corp.example.com | grep -E 'controlpersist|serveralive|identitiesonly'
+```
 
 ## Neovim Claude Code 整合
 
@@ -1135,9 +1143,9 @@ brew upgrade --cask --greedy-latest --yes
 # Zinit 更新（在 zsh 中）
 zinit update --all
 
-# Bob 自我更新：從 dev 分支取得尚未發佈的上游修正
+# Bob 自我更新：從 git master 分支（上游已刪除舊的 dev 分支）
 cargo install --git https://github.com/MordechaiHadad/bob \
-    --branch dev --locked --force
+    --branch master --locked --force
 
 # Bob nightly 更新（install 具冪等性；use 會重寫 proxy）
 bob install nightly && bob use nightly

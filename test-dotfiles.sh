@@ -1436,6 +1436,29 @@ MF_EOF
             "$MF_SCAN-bad' bash '$MF_TMP/scan.sh' | grep -q '⚠️  com.setapp'"
     fi
 
+    # A looping job must not change what the rest of the script sees as its
+    # arguments. The scan once ran `set -- $verdict`, so "$1" became "loop"
+    # and an --auto run went on to source ~/.daily-maintenance.local, which
+    # is allowed to prompt. Scan and extras run in one script, as they do for
+    # real, with a fake extras file in the throwaway HOME. env -i, because an
+    # inherited ZPFX or XDG_* could still point at the live home.
+    if [ -x /usr/libexec/PlistBuddy ]; then
+        { echo ". \"$HOME/daily-maintenance-lib.sh\"; FAILED_COMMANDS=()"
+          sed -n '/^run_command() {/,/^}/p; /^# --- Orphaned LaunchAgents/,/^# --- Machine-local extras/p' "$HOME/daily-maintenance.sh"
+          sed -n '/^LOCAL_EXTRAS=/,/^fi$/p' "$HOME/daily-maintenance.sh"
+        } > "$MF_TMP/auto.sh"
+        echo 'echo LOCAL-EXTRAS-RAN' > "$MF_TMP/home/.daily-maintenance.local"
+        for MF_BASH in /bin/bash /opt/homebrew/bin/bash; do
+            [ -x "$MF_BASH" ] || continue
+            MF_V=$("$MF_BASH" -c 'echo ${BASH_VERSINFO[0]}')
+            MF_AUTO="env -i HOME='$MF_TMP/home' PATH='$MF_TMP/bin:/usr/bin:/bin:/usr/sbin:/sbin' DM_LAUNCHD_PATH=/usr/bin LAUNCHD_SCAN_DIRS='$MF_TMP/agents' DM_SETAPP_LOG_DIR='$MF_TMP/setapp-ok' $MF_BASH '$MF_TMP/auto.sh'"
+            run_test "--auto [bash $MF_V]: a looping job does not let the local extras run" \
+                "$MF_AUTO --auto > '$MF_TMP/auto.out' 2>&1; grep -q 'com.test.loop — last run exited 1, started 25 times' '$MF_TMP/auto.out' && grep -q 'Skipping machine-local extras' '$MF_TMP/auto.out' && ! grep -q LOCAL-EXTRAS-RAN '$MF_TMP/auto.out'"
+            run_test "--auto [bash $MF_V]: a manual run with a looping job still runs them" \
+                "$MF_AUTO > '$MF_TMP/auto.out' 2>&1; grep -q 'com.test.loop' '$MF_TMP/auto.out' && grep -q LOCAL-EXTRAS-RAN '$MF_TMP/auto.out'"
+        done
+    fi
+
     # The Neovim half of ctrl+h/j/k/l is loaded from herdr's plugin folder,
     # whose layout changed in 0.9. -u NONE: no config, no plugins, no network.
     # HOME is set inside nvim: bob's launcher needs the real one to start.

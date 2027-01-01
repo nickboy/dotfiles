@@ -1162,13 +1162,15 @@ if [ -x /usr/libexec/PlistBuddy ]; then
             verdict=$(dm_launchd_loop_check "$label") || continue
             case "$verdict" in
                 loop\ *)
-                    # shellcheck disable=SC2086  # splitting "loop <runs> <exit>" is the point
-                    set -- $verdict
-                    if expected=$(dm_launchd_expected_exit "$label" "$3"); then
-                        echo "  $label — last run exited $3, which is normal: $expected"
+                    # Not `set -- $verdict`: this is the script's top level, so
+                    # that replaced "$1", and the `--auto` test further down ran
+                    # the machine-local extras in an unattended run.
+                    read -r _ loop_runs loop_exit <<<"$verdict"
+                    if expected=$(dm_launchd_expected_exit "$label" "$loop_exit"); then
+                        echo "  $label — last run exited $loop_exit, which is normal: $expected"
                         continue
                     fi
-                    echo "  ⚠️  $label — last run exited $3, started $2 times since it was loaded"
+                    echo "  ⚠️  $label — last run exited $loop_exit, started $loop_runs times since it was loaded"
                     for logkey in StandardErrorPath StandardOutPath; do
                         logpath=$(/usr/libexec/PlistBuddy -c "Print :$logkey" "$plist" 2>/dev/null)
                         [ -n "$logpath" ] && [ -f "$logpath" ] || continue
